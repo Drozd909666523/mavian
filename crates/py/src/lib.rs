@@ -7,6 +7,8 @@
 //!
 //! The module is embedded in the `mavian` binary: `mavian render shots/x.py`.
 
+mod assets;
+use assets::{PyJoint,PyMesh,PyMaterial,PyMeshPart};
 use mavian_core::{ClockKind, Ease, Keys, Track, Vec3};
 use mavian_models::stickman::stickman;
 use mavian_rig::{Model, Side};
@@ -344,6 +346,15 @@ fn angles_of(v: &Bound<'_, PyAny>) -> PyResult<Vec3> {
 
 #[pymethods]
 impl PyModel {
+    #[new]
+    #[pyo3(signature=(name, joints, parts, *, root=None))]
+    fn new(py:Python<'_>,name:&str,joints:Vec<Py<PyJoint>>,parts:Vec<Py<PyMeshPart>>,root:Option<&str>)->PyResult<Self> {
+        assets::model(py,name,joints,parts,root)
+    }
+    #[getter]
+    fn joints(&self)->Vec<String> {self.model.rig.joints().iter().map(|j|j.name.clone()).collect()}
+    #[getter]
+    fn parts(&self)->Vec<String> {self.model.parts.iter().map(|p|p.name(&self.model.rig).to_string()).collect()}
     #[getter]
     fn name(&self) -> &str {
         &self.model.name
@@ -874,8 +885,9 @@ pub struct PyProp {
 #[pymethods]
 impl PyProp {
     #[new]
-    #[pyo3(signature = (shape, at = (0.0, 0.0, 0.0), turn = 0.0, name = String::new(), fill = String::new(), shadow = true, boil = false))]
-    fn new(shape: &Bound<'_, PyAny>, at: (f64, f64, f64), turn: f64, name: String, fill: String, shadow: bool, boil: bool) -> PyResult<Self> {
+    #[pyo3(signature = (shape, at = (0.0, 0.0, 0.0), turn = 0.0, name = String::new(), fill = String::new(), shadow = true, boil = false, visual = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(shape: &Bound<'_, PyAny>, at: (f64, f64, f64), turn: f64, name: String, fill: String, shadow: bool, boil: bool, visual: Option<&Bound<'_,PyModel>>) -> PyResult<Self> {
         let shape = match shape.cast::<PyBox>() {
             Ok(b) => b.get().shape.clone(),
             Err(_) => shape.cast::<PySphere>().map_err(|_| PyTypeError::new_err("Prop: the shape is Box or Sphere"))?.get().shape.clone(),
@@ -885,6 +897,8 @@ impl PyProp {
         prop.fill = Some(fill).filter(|f| !f.is_empty());
         prop.shadow = shadow;
         prop.boil = boil;
+        prop.visual=visual.map(|m|Arc::clone(&m.get().model));
+        if prop.visual.as_ref().is_some_and(|m|m.parts.iter().any(|p|!matches!(p,mavian_rig::Part::Mesh{..}))) {return Err(PyValueError::new_err("Prop visual requires a mesh model"));}
         Ok(PyProp { prop })
     }
 
@@ -1437,6 +1451,11 @@ fn mavian(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyKeys>()?;
     m.add_class::<PyPoseKey>()?;
     m.add_class::<PyModel>()?;
+    m.add_class::<PyMesh>()?;
+    m.add_class::<PyMaterial>()?;
+    m.add_class::<PyJoint>()?;
+    m.add_class::<PyMeshPart>()?;
+    m.add_function(wrap_pyfunction!(assets::load_gltf,m)?)?;
     m.add_class::<PyActor>()?;
     m.add_class::<PyLabel>()?;
     m.add_class::<PyPose>()?;

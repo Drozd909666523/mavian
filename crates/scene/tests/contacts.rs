@@ -5,7 +5,7 @@ fn v(x: f64, y: f64, z: f64) -> Vec3 {
     Vec3 { x, y, z }
 }
 fn figure() -> Figure {
-    Figure { joints: vec![v(0., 0., 0.), v(1., 0., 0.), v(1., 1., 0.)], rots: vec![Mat3::IDENT; 3], pivot: Vec3::ZERO, lift: 0.0 }
+    Figure { joints: vec![v(0., 0., 0.), v(1., 0., 0.), v(1., 1., 0.)], rots: vec![Mat3::IDENT; 3], deformation:Mat3::IDENT, pivot: Vec3::ZERO, lift: 0.0 }
 }
 fn lengths(f: &Figure) -> [f64; 2] {
     [(f.joints[1] - f.joints[0]).length(), (f.joints[2] - f.joints[1]).length()]

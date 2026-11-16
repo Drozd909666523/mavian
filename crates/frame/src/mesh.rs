@@ -17,7 +17,7 @@ pub const SCALE0: f64 = 220.0;
 const VOLUME_LINE: f64 = 0.6;
 /// how volume outline width depends on depth (as in the MVP)
 const VOLUME_GAMMA: f64 = 1.0;
-/// parts per actor in the ID space
+/// Minimum reserved IDs per actor; larger models grow their own ID range.
 pub const PARTS_PER_ACTOR: u32 = 64;
 const SEGMENTS: usize = 28;
 /// a seam with the root part is hidden within this many root radii of the
@@ -59,9 +59,9 @@ pub struct PartStyle {
     pub gamma: f32,
     /// parts of one "skin" share a group: no seam between them where they meet
     pub group: u32,
-    /// overlap rules: bit k set — this part is always over part k of its actor
-    pub over_lo: u32,
-    pub over_hi: u32,
+    /// Offset and length of this part's sparse global-ID overlap list.
+    pub over_start: u32,
+    pub over_count: u32,
     /// how far (world units) a rule lifts this part over the parts it is
     /// over: a rule bends depth a little, it does not override it — from
     /// below, the torso honestly hides the head
@@ -74,7 +74,7 @@ pub struct PartStyle {
     /// the part it grows from (0 — none): seams are hidden only between a
     /// part and its parent, or two parts growing from one parent
     pub parent: u32,
-    /// Cross-object overlap: actor first ID and its low/high part masks.
+    /// Reserved GPU layout padding.
     pub _pad: [u32; 3],
     /// a stick's other end (xyz; with `root` it gives the stick's direction);
     /// its halo fades towards it within w, as in the MVP (0 — a free end):
@@ -147,6 +147,8 @@ pub struct FrameMesh {
     /// Contact props resolve after actor overlap rules (hands are already on top).
     pub contacts: Vec<Vertex>,
     pub parts: Vec<PartStyle>,
+    /// Sparse directed overlap rules, indexed by each part's start/count.
+    pub overrides: Vec<u32>,
     pub shadows: Vec<Shadow>,
     pub faces: Vec<FaceDraw>,
     pub sticks: Vec<StickLine>,
@@ -354,6 +356,52 @@ impl Builder<'_> {
 }
 
 impl Builder<'_> {
+    fn triangle_mesh(&mut self, id: u32, geometry: &mavian_assets::Mesh, positions: &[Vec3], crease: f64) {
+        let normals: Vec<_> =
+            geometry.triangles().iter().map(|t| (positions[t[1]] - positions[t[0]]).cross(positions[t[2]] - positions[t[0]]).norm()).collect();
+        let front: Vec<_> = geometry
+            .triangles()
+            .iter()
+            .zip(&normals)
+            .map(|(t, n)| {
+                let mid = (positions[t[0]] + positions[t[1]] + positions[t[2]]) * (1.0 / 3.0);
+                n.dot(self.cam.pos - mid) > 0.0
+            })
+            .collect();
+        for t in geometry.triangles() {
+            self.tri(id, positions[t[0]], positions[t[1]], positions[t[2]]);
+        }
+        let Some((base, sref, gamma, color)) = self.line else { return };
+        let cosine = m::cos(crease.to_radians());
+        for edge in geometry.edges() {
+            // Candidate curves on back faces are also needed for open,
+            // double-sided meshes; the shared depth test hides closed backs.
+            let silhouette = edge.faces.len() == 1 || (edge.faces.iter().any(|f| front[*f]) && edge.faces.iter().any(|f| !front[*f]));
+            let sharp = edge.faces.iter().any(|a| edge.faces.iter().any(|b| normals[*a].dot(normals[*b]) < cosine - 1e-8));
+            if !silhouette && !sharp {
+                continue;
+            }
+            let [a, b] = edge.vertices.map(|i| positions[i]);
+            let steps = ((self.px(a, (b - a).length()) / CURVE_STEP).ceil() as usize).clamp(2, 400);
+            self.curves.push(Curve {
+                points: (0..=steps).map(|i| a.lerp(b, i as f64 / steps as f64)).collect(),
+                solid: usize::MAX,
+                part: usize::MAX,
+                closed: false,
+                ball: false,
+                tube: true,
+                id,
+                base,
+                sref,
+                gamma,
+                color,
+                taper: Vec::new(),
+            });
+        }
+    }
+}
+
+impl Builder<'_> {
     fn curve(&mut self, id: u32, points: Vec<Vec3>, closed: bool) {
         let Some((base, sref, gamma, color)) = self.line else { return };
         if points.len() >= 2 {
@@ -517,7 +565,36 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
     let mut b = Builder { cam, out: Vec::new(), curves: Vec::new(), solids: Vec::new(), part: 0, line: None };
     let mut top = Vec::new();
     let mut contacts = Vec::new();
-    let mut parts = vec![PartStyle::default(); 1 + shot.actors.len() * PARTS_PER_ACTOR as usize];
+    let mut next_id = 1u32;
+    let actor_ids: Vec<Vec<Vec<u32>>> = shot
+        .actors
+        .iter()
+        .map(|actor| {
+            let first = next_id;
+            let mut ids = Vec::new();
+            for part in &actor.model.parts {
+                let n = match part {
+                    Part::Limb { chain, .. } => 2 * chain.len() - 1,
+                    _ => 1,
+                };
+                ids.push((next_id..next_id + n as u32).collect());
+                next_id += n as u32;
+            }
+            next_id = first + (next_id - first + 1).max(PARTS_PER_ACTOR);
+            ids
+        })
+        .collect();
+    let first_prop = next_id;
+    let mut prop_ids = Vec::new();
+    for prop in &shot.props {
+        let n = prop.visual.as_ref().map_or(1, |m| m.parts.len().max(1));
+        prop_ids.push((next_id, n));
+        next_id += n as u32;
+    }
+    let first_wire = next_id;
+    next_id += shot.wires.len() as u32;
+    let mut parts = vec![PartStyle::default(); next_id as usize];
+    let mut overrides = Vec::<u32>::new();
     let mut shadows = Vec::new();
     let mut faces = Vec::new();
     let mut sticks = Vec::new();
@@ -548,31 +625,21 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
         };
         // IDs: one per part, one per segment of a limb (so a limb hiding
         // itself — a thigh in front of its shin — gets a line)
-        let first = part_id(i, 0);
-        let mut ids: Vec<Vec<u32>> = Vec::new();
-        let mut next = first;
-        for part in &model.parts {
-            // a limb: a tube per segment and a ball per joint, each its own ID,
-            // so a ball inside its own tube is hidden like any other part
-            let n = match part {
-                Part::Limb { chain, .. } => 2 * chain.len() - 1,
-                _ => 1,
-            };
-            ids.push((next..next + n as u32).collect());
-            next += n as u32;
-        }
-        assert!(next - first < PARTS_PER_ACTOR, "too many parts in model {}", model.name);
-        // overlap rules as bit masks over the actor's IDs
-        let mut over = vec![0u64; model.parts.len()];
-        for (a, below) in &model.over {
-            if let (Some(a), Some(below)) = (model.part(a), model.part(below)) {
-                for id in &ids[below] {
-                    over[a] |= 1 << (id - first);
-                }
-            }
+        let ids=&actor_ids[i];
+        let first=ids.first().and_then(|x|x.first()).copied().unwrap_or(1);
+        let used=ids.iter().map(Vec::len).sum::<usize>() as u32;
+        let capacity=(used+1).max(PARTS_PER_ACTOR);
+        let mut over=vec![Vec::<usize>::new();model.parts.len()];
+        let mut ranges=vec![(0u32,0u32);model.parts.len()];
+        for (a,below) in &model.over {if let (Some(a),Some(b))=(model.part(a),model.part(below)){over[a].push(b);}}
+        for (k,below) in over.iter().enumerate() {
+            let start=overrides.len() as u32;
+            for b in below {overrides.extend(&ids[*b]);}
+            ranges[k]=(start,overrides.len() as u32-start);
         }
         let group_of = |name: &str| model.part(name).map_or(0, |k| ids[k][0]);
-        let stick_group = first + PARTS_PER_ACTOR - 1;
+        let stick_group = first + capacity - 1;
+        let mesh_rotations=fig.mesh_rotations(&model.rig);
         let at = |p: Vec3, r: f64| [p.x as f32, p.y as f32, p.z as f32, r as f32];
         // a stick grows from the stick that ends where it starts; at the root
         // joint (no stick ends there), from the first stick starting there
@@ -667,7 +734,7 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
                         b.sphere(id, center, rad);
                         styles.push((id, PartStyle { fill: ink, line: ink, sref: sref as f32, ..Default::default() }));
                         for (id, mut style) in styles {
-                            (style.over_lo, style.over_hi) = (over[k] as u32, (over[k] >> 32) as u32);
+                            (style.over_start, style.over_count) = ranges[k];
                             parts[id as usize] = style;
                         }
                         continue;
@@ -715,21 +782,26 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
                     b.body(id, pa, pb, fig.rots[*a], *rx, *rz, *cap, sc);
                     styles.push((id, volume(VOLUME_LINE, group_of(name))));
                 }
+                Part::Mesh { geometry,material,.. } => {
+                    let positions=fig.mesh_positions(part,&mesh_rotations,sc);
+                    b.triangle_mesh(id,geometry,&positions,material.crease);
+                    styles.push((id,PartStyle{fill:if f.flash {ink}else{material.fill.unwrap_or(paper)},..volume(VOLUME_LINE,id)}));
+                }
                 Part::Ball { joint, radius } => {
                     b.sphere(id, fig.joints[*joint], radius * sc);
                     styles.push((id, PartStyle { bias: (radius * sc) as f32, ..volume(VOLUME_LINE, 0) }));
                 }
             }
             for (id, mut style) in styles {
-                (style.over_lo, style.over_hi) = (over[k] as u32, (over[k] >> 32) as u32);
+                (style.over_start, style.over_count) = ranges[k];
                 parts[id as usize] = style;
             }
-            if over[k] != 0 {
+            if !over[k].is_empty() {
                 top.extend(b.out.drain(start..));
             }
         }
         let mine = b.curves.split_off(first_curve);
-        let kept = union_outline(mine, &b.solids, &over, &ids, first, sc, cam, st);
+        let kept = union_outline(mine, &b.solids, &over, sc, cam);
         b.curves.extend(kept);
         // speed lines: where fast joints were a moment ago, thinning to the
         // tail; seen or hidden like any line (after the outline union, which
@@ -768,12 +840,10 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
         }
     }
     // props and wires after the characters, each with its own ID
-    let first_prop = 1 + shot.actors.len() as u32 * PARTS_PER_ACTOR;
-    parts.resize(first_prop as usize + shot.props.len() + shot.wires.len(), PartStyle::default());
     b.solids.clear();
     b.part = usize::MAX;
     for (k, prop) in shot.props.iter().enumerate() {
-        let id = first_prop + k as u32;
+        let (id,prop_count) = prop_ids[k];
         let (pos, rot) = shot.prop_rest(k,f.w);
         let center = pos + Vec3::UP * (prop.shape.top() / 2.0);
         // a prop's line has the same width all over it, by its own distance
@@ -788,20 +858,55 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
         });
         if let Some((actor, hand)) = held {
             let model = &shot.actors[actor].model;
-            let mut mask = 0u64;
-            let mut slot = 0;
-            for p in &model.parts {
-                let count = match p { Part::Limb { chain, .. } => 2*chain.len()-1, _ => 1 };
-                let touches = match p { Part::Stick { b, .. } => *b == hand || model.parts.iter().any(|q| matches!(q, Part::Stick { a, b: end, .. } if *end == hand && a == b)), Part::Ball { joint, .. } => *joint == hand, Part::Limb { chain, .. } => chain.contains(&hand), _ => false };
-                if touches { for k in slot..slot+count { mask |= 1u64 << k; } }
-                slot += count;
+            let start=overrides.len() as u32;
+            for (j,p) in model.parts.iter().enumerate() {
+                let touches=match p {
+                    Part::Stick{b,..}=>*b==hand || model.parts.iter().any(|q|matches!(q,Part::Stick{a,b:end,..} if *end==hand && a==b)),
+                    Part::Ball{joint,..}|Part::Mesh{joint,skin:None,..}=>*joint==hand,
+                    Part::Limb{chain,..}=>chain.contains(&hand),_=>false,
+                };
+                if touches {overrides.extend(&actor_ids[actor][j]);}
             }
-            parts[id as usize]._pad = [part_id(actor,0), mask as u32, (mask>>32) as u32];
-            parts[id as usize].bias = 1000.0;
+            let count=overrides.len() as u32-start;
+            for j in id..id+prop_count as u32 {parts[j as usize]=PartStyle{over_start:start,over_count:count,bias:1000.0,..parts[id as usize]};}
         }
+        for j in id+1..id+prop_count as u32 {parts[j as usize]=parts[id as usize];}
         let prop_start = b.out.len();
         let lift = pos.y.clamp(0.0, 1.0);
         let k_shadow = 1.0 - 0.5 * lift;
+        if let Some(model) = &prop.visual {
+            let (points, rots) = model.rig.fk(model.pose(&model.rest).expect("validated prop model"), 0.0, 1.0);
+            let fig = model.rig.place(points, rots, (0.0, 0.0), 0.0);
+            let rotations = fig.mesh_rotations(&model.rig);
+            for (j, part) in model.parts.iter().enumerate() {
+                let Part::Mesh { geometry, material, .. } = part else { continue };
+                let id = id + j as u32;
+                let points: Vec<_> = fig.mesh_positions(part, &rotations, 1.0).into_iter().map(|p| pos + rot * p).collect();
+                b.line = Some((width, s, 0.0, ink_default));
+                b.triangle_mesh(id, geometry, &points, material.crease);
+                parts[id as usize] = PartStyle { fill: prop.fill.as_deref().map(color).or(material.fill).unwrap_or(paper), ..parts[id as usize] };
+            }
+            if prop.shadow {
+                match prop.shape {
+                    Shape::Sphere { r } => shadows.push([pos.x as f32, pos.z as f32, (r * 1.1 * k_shadow) as f32, 0.0, 0.0, 0.0]),
+                    Shape::Box { sx, sz, .. } => {
+                        let axis = rot.col(0);
+                        shadows.push([
+                            pos.x as f32,
+                            pos.z as f32,
+                            (sx * 0.54 * k_shadow) as f32,
+                            (sz * 0.54 * k_shadow) as f32,
+                            axis.x as f32,
+                            axis.z as f32,
+                        ]);
+                    }
+                }
+            }
+            if held.is_some() {
+                contacts.extend(b.out.drain(prop_start..));
+            }
+            continue;
+        }
         match prop.shape {
             Shape::Sphere { r } => {
                 b.line = Some((width, s, 0.0, ink_default));
@@ -879,7 +984,7 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
         if held.is_some() { contacts.extend(b.out.drain(prop_start..)); }
     }
     for (k, wire) in shot.wires.iter().enumerate() {
-        let id = first_prop + (shot.props.len() + k) as u32;
+        let id = first_wire + k as u32;
         let offset = wire.at.as_ref().map_or(Vec3::ZERO, |p| p.resolve(&f.clock, shot));
         for &(a, z) in &wire.segments {
             let (a,z) = (a + offset, z + offset);
@@ -902,7 +1007,7 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
     }
     let drawing = crate::Drawing::new(shot, f);
     let warp = |p: Vec3, id: u32| {
-        let active = id < first_prop || shot.props.get((id-first_prop) as usize).is_some_and(|p| p.boil);
+        let active = id < first_prop || prop_ids.iter().position(|(start,n)| id>=*start && id<*start+*n as u32).is_some_and(|k|shot.props[k].boil);
         if active { drawing.world(cam, p) } else { p }
     };
     for v in b.out.iter_mut().chain(top.iter_mut()).chain(contacts.iter_mut()) {
@@ -920,7 +1025,7 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
     for face in &mut faces {
         for p in face.shapes.mouth.iter_mut().chain(face.shapes.eyes.iter_mut().flatten()) { *p = drawing.at(p.0,p.1); }
     }
-    FrameMesh { curves: b.curves, vertices: b.out, top, contacts, parts, shadows, faces, sticks }
+    FrameMesh { curves: b.curves, vertices: b.out, top, contacts, parts, overrides, shadows, faces, sticks }
 }
 
 /// Keep only the outline of the union of an actor's solids: a silhouette point
@@ -928,16 +1033,17 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
 /// its tube, an arm's side inside the torso). Overlap rules count: a hand is
 /// over the arm, so its outline stays whole inside the arm.
 #[allow(clippy::too_many_arguments)]
-fn union_outline(curves: Vec<Curve>, solids: &[(usize, Solid)], over: &[u64], ids: &[Vec<u32>], first: u32, sc: f64, cam: &Camera, _st: &Style) -> Vec<Curve> {
+fn union_outline(curves: Vec<Curve>, solids: &[(usize, Solid)], over: &[Vec<usize>], sc: f64, cam: &Camera) -> Vec<Curve> {
     // outline points of each solid, to tell a duplicate from a real outline
     let mut outline_of: Vec<Vec<Vec3>> = vec![Vec::new(); solids.len()];
     for c in &curves {
-        if !c.ball {
+        if !c.ball && c.solid != usize::MAX {
             outline_of[c.solid].extend(c.points.iter().copied());
         }
     }
     let mut out = Vec::new();
     for c in curves {
+        if c.solid==usize::MAX {out.push(c);continue;}
         let eps = 0.002 * sc;
         // a ball point lying on another solid's surface where that solid's
         // own outline already runs is a duplicate of that line (a knee ball as
@@ -964,7 +1070,7 @@ fn union_outline(curves: Vec<Curve>, solids: &[(usize, Solid)], over: &[u64], id
                     return false;
                 }
                 // a part over another by a rule is not hidden inside it
-                let lifted = ids[*part].iter().any(|id| over[c.part] & (1 << (id - first)) != 0);
+                let lifted = over[c.part].contains(part);
                 !lifted && solid.inside(p, eps)
             })
         };
@@ -1039,9 +1145,4 @@ impl Curve {
             taper: self.taper.clone(),
         }
     }
-}
-
-/// The first ID of actor `i` plus `slot` (0 is the background).
-fn part_id(actor: usize, slot: usize) -> u32 {
-    1 + actor as u32 * PARTS_PER_ACTOR + slot as u32
 }

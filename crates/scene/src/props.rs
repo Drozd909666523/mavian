@@ -115,6 +115,8 @@ impl Motion {
 pub struct Prop {
     pub name: String,
     pub shape: Shape,
+    /// Visual geometry is independent of the conservative interaction proxy.
+    pub visual: Option<std::sync::Arc<mavian_rig::Model>>,
     /// where it stands at first: the middle of its bottom
     pub at: Vec3,
     /// turn about the vertical, degrees
@@ -130,7 +132,7 @@ pub struct Prop {
 
 impl Prop {
     pub fn new(name: &str, shape: Shape, at: Vec3) -> Prop {
-        Prop { name: name.into(), shape, at, turn: 0.0, fill: None, shadow: true, boil: false, contacts: Vec::new(), motion: Vec::new() }
+        Prop { name: name.into(), shape, visual:None, at, turn: 0.0, fill: None, shadow: true, boil: false, contacts: Vec::new(), motion: Vec::new() }
     }
 
     /// The segment in force at time w.

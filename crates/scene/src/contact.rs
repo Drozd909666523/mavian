@@ -633,7 +633,7 @@ mod pole_tests {
         for epsilon in [-0.001f64, 0.001] {
             let reference = Figure { joints: vec![Vec3::ZERO,
                 Vec3 { x: -mavian_core::m::cos(epsilon), y: mavian_core::m::sin(epsilon), z: 0.5 }, Vec3 { x: 0.0, y: 0.0, z: 1.0 }],
-                rots: vec![Mat3::IDENT; 3], pivot: Vec3::ZERO, lift: 0.0 };
+                rots: vec![Mat3::IDENT; 3], deformation:Mat3::IDENT, pivot: Vec3::ZERO, lift: 0.0 };
             let (solved, _) = solve_resolved(&reference, [(contact.clone(), reference.joints[2])], 0.5);
             assert_eq!(solved.joints[0], reference.joints[0]);
             assert!((solved.joints[2] - reference.joints[2]).length() < 1e-9);

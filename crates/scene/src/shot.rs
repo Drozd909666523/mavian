@@ -166,6 +166,12 @@ pub struct FrameState {
 impl Shot {
     /// Check the description before the first frame: poses, planting, followed joints.
     pub fn validate(&self) -> Result<(), ShotError> {
+        for p in &self.props {
+            if let Some(m)=&p.visual {
+                m.validate()?;
+                if m.parts.iter().any(|p|!matches!(p,mavian_rig::Part::Mesh{..})) {return Err(ShotError("prop visual models require mesh parts".into()));}
+            }
+        }
         for a in &self.actors {
             a.validate()?;
             for c in a.contacts.iter().chain(&a.auto_contacts) {

@@ -378,6 +378,7 @@ impl Actor {
 
     /// Check the description: the model has all poses, planting does not conflict with the path.
     pub fn validate(&self) -> Result<(), ModelError> {
+        self.model.validate()?;
         if !self.body_reach.is_finite() || !(0.0..=60.0).contains(&self.body_reach) {
             return Err(ModelError("body_reach must be finite and in [0, 60] degrees".into()));
         }

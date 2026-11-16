@@ -120,6 +120,9 @@ pub enum Part {
     Body { name: String, a: usize, b: usize, rx: (f64, f64), rz: (f64, f64), trim: (f64, f64), cap: (f64, f64) },
     /// A ball on a joint: a hand, a hinge.
     Ball { joint: usize, radius: f64 },
+    /// Arbitrary triangle geometry, rigidly attached or deformed by a bone palette.
+    Mesh { name:String, joint:usize, geometry:Arc<mavian_assets::Mesh>, transform:mavian_assets::Transform,
+        material:mavian_assets::Material, skin:Option<mavian_assets::Skin> },
 }
 
 impl Part {
@@ -210,7 +213,7 @@ impl Part {
 
     pub fn name<'a>(&'a self, rig: &'a Rig) -> &'a str {
         match self {
-            Part::Stick { name, .. } => name,
+            Part::Stick { name, .. } | Part::Mesh { name, .. } => name,
             Part::Limb { name, .. } | Part::Body { name, .. } => name,
             Part::Head { joint, .. } | Part::Ball { joint, .. } => &rig.joints()[*joint].name,
         }
@@ -255,6 +258,9 @@ impl Model {
 
     /// Add a pose; the first one added is the default until rest is set.
     pub fn add_pose(&mut self, name: &str, pose: Pose) -> Result<(), ModelError> {
+        if !pose.lift.is_finite() || pose.angles.iter().any(|a|!mavian_assets::finite(*a)) {
+            return Err(ModelError("pose values must be finite".into()));
+        }
         if pose.angles.len() != self.rig.len() {
             return Err(ModelError(format!("model {}: pose '{name}' is not from this skeleton", self.name)));
         }

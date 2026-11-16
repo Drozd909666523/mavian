@@ -47,7 +47,7 @@ struct Targets {
 }
 
 /// Version of the GPU drawing: bump on any edit that changes the picture.
-pub const VERSION: &str = "gpu-43";
+pub const VERSION: &str = "gpu-44";
 
 pub struct Gpu {
     device: wgpu::Device,
@@ -314,6 +314,10 @@ impl Gpu {
             contents: bytemuck::cast_slice(&mesh.parts),
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let overrides = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:Some("sparse overlap rules"), contents:bytemuck::cast_slice(if mesh.overrides.is_empty(){&[0u32][..]}else{&mesh.overrides}),
+            usage:wgpu::BufferUsages::STORAGE,
+        });
         let upload = |v: &[Vertex]| {
             self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("vertices"),
@@ -334,7 +338,7 @@ impl Gpu {
         let cam_r = || self.cam.as_entire_binding();
         let geo_bg = group(&self.geo, &[(0, cam_r())]);
         let first = || {
-            vec![(0, cam_r()), (1, parts.as_entire_binding()), (2, R::TextureView(&t.gid)), (3, R::TextureView(&t.gdepth))]
+            vec![(0, cam_r()), (1, parts.as_entire_binding()), (2, R::TextureView(&t.gid)), (3, R::TextureView(&t.gdepth)), (18,overrides.as_entire_binding())]
         };
         let actor_buffers = || {
             let mut v = first();

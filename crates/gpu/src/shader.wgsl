@@ -22,8 +22,8 @@ struct Part {
     sref: f32,
     gamma: f32,
     group: u32,
-    over_lo: u32,
-    over_hi: u32,
+    over_start: u32,
+    over_count: u32,
     bias: f32,
     halo: u32,
     root: vec4f,
@@ -50,6 +50,7 @@ const NONE: u32 = 0xffffffffu;
 
 @group(0) @binding(0) var<uniform> cam: Cam;
 @group(0) @binding(1) var<storage, read> parts: array<Part>;
+@group(0) @binding(18) var<storage, read> overrides: array<u32>;
 
 // --- geometry ------------------------------------------------------------------
 
@@ -120,26 +121,14 @@ fn fs_geo(i: GeoOut) -> GeoTargets {
 @group(0) @binding(9) var gid_top: texture_2d<u32>;
 @group(0) @binding(10) var gdepth_top: texture_2d<f32>;
 
-/// Is part a over part b by an overlap rule (same actor)?
+/// Is part a over part b by a directed global-ID overlap rule?
 fn over(a: u32, b: u32) -> bool {
-    if (a == 0u || b == 0u) {
-        return false;
+    if (a == 0u || b == 0u) { return false; }
+    let rule=parts[a];
+    for (var i=0u;i<rule.over_count;i=i+1u) {
+        if (overrides[rule.over_start+i]==b) { return true; }
     }
-    let rule = parts[a];
-    if (rule.pad1 != 0u && b >= rule.pad1 && b < rule.pad1 + 64u) {
-        let k = b - rule.pad1;
-        if (k < 32u) { return (rule.pad2 & (1u << k)) != 0u; }
-        return (rule.pad3 & (1u << (k - 32u))) != 0u;
-    }
-    let pa = (a - 1u) / 64u;
-    if (pa != (b - 1u) / 64u) {
-        return false;
-    }
-    let k = (b - 1u) % 64u;
-    if (k < 32u) {
-        return (parts[a].over_lo & (1u << k)) != 0u;
-    }
-    return (parts[a].over_hi & (1u << (k - 32u))) != 0u;
+    return false;
 }
 
 /// Is part a (at depth da) in front of b (at db), with overlap rules: a rule

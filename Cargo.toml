@@ -8,6 +8,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+mavian-assets = { path = "crates/assets" }
 mavian-core = { path = "crates/core" }
 mavian-graph = { path = "crates/graph" }
 mavian-rig = { path = "crates/rig" }

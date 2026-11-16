@@ -20,7 +20,7 @@ use mavian_frame::{
 use mavian_scene::{FrameState, Shot};
 
 /// Version of the CPU drawing: bump with the GPU's on any edit that changes the picture.
-pub const VERSION: &str = "cpu-9";
+pub const VERSION: &str = "cpu-10";
 
 mod vector;
 
@@ -142,6 +142,7 @@ struct Ctx<'a> {
     cam: CamU,
     scene: SceneU,
     parts: &'a [PartStyle],
+    overrides: &'a [u32],
     b: Bufs,
 }
 
@@ -354,11 +355,11 @@ impl Ctx<'_> {
     }
 
     fn over(&self, a: u32, b: u32) -> bool {
-        over(self.parts, a, b)
+        over(self.parts, self.overrides, a, b)
     }
 
     fn in_front(&self, a: u32, da: f32, b: u32, db: f32) -> bool {
-        in_front(self.parts, a, da, b, db)
+        in_front(self.parts, self.overrides, a, da, b, db)
     }
 
     fn id_at(&self, p: (i32, i32)) -> u32 {
@@ -641,31 +642,22 @@ impl Ctx<'_> {
     }
 }
 
-fn over(parts: &[PartStyle], a: u32, b: u32) -> bool {
+fn over(parts: &[PartStyle], overrides: &[u32], a: u32, b: u32) -> bool {
     if a == 0 || b == 0 {
         return false;
     }
-    let rule = parts[a as usize]._pad;
-    if rule[0] != 0 && b >= rule[0] && b < rule[0] + 64 {
-        let k = b - rule[0];
-        return if k < 32 { rule[1] & (1 << k) != 0 } else { rule[2] & (1 << (k-32)) != 0 };
-    }
-    if (a - 1) / 64 != (b - 1) / 64 {
-        return false;
-    }
-    let k = (b - 1) % 64;
-    let pa = &parts[a as usize];
-    if k < 32 { pa.over_lo & (1 << k) != 0 } else { pa.over_hi & (1 << (k - 32)) != 0 }
+    let p = &parts[a as usize];
+    overrides[p.over_start as usize..(p.over_start + p.over_count) as usize].contains(&b)
 }
 
-fn in_front(parts: &[PartStyle], a: u32, da: f32, b: u32, db: f32) -> bool {
+fn in_front(parts: &[PartStyle], overrides:&[u32], a: u32, da: f32, b: u32, db: f32) -> bool {
     if b == 0 {
         return true;
     }
-    if over(parts, a, b) {
+    if over(parts, overrides, a, b) {
         return da - parts[a as usize].bias < db;
     }
-    if over(parts, b, a) {
+    if over(parts, overrides, b, a) {
         return da < db - parts[b as usize].bias;
     }
     da < db
@@ -734,7 +726,7 @@ impl Cpu {
                 for t in &top {
                     raster_row(t, y, w, |x, z, d| {
                         let i = y * w + x;
-                        if !in_front(parts, t.id, d, gid[i], gdepth[i]) {
+                        if !in_front(parts, &mesh.overrides, t.id, d, gid[i], gdepth[i]) {
                             return; // discard: no depth write
                         }
                         if z < zbuf[x] {
@@ -757,7 +749,7 @@ impl Cpu {
                 raster_row(t,y,w,|x,z,d| {
                     let i=y*w+x;
                     let (id,depth)=if prior_ids[x]!=0 { (prior_ids[x],prior_depths[x]) } else { (gid[i],gdepth[i]) };
-                    if in_front(parts,t.id,d,id,depth) && z<zbuf[x] {
+                    if in_front(parts,&mesh.overrides,t.id,d,id,depth) && z<zbuf[x] {
                         zbuf[x]=z;ids[x]=t.id;depths[x]=d;
                     }
                 });
@@ -768,6 +760,7 @@ impl Cpu {
             cam,
             scene,
             parts,
+            overrides:&mesh.overrides,
             b: Bufs {
                 w: w as i32,
                 h: h as i32,

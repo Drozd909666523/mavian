@@ -145,6 +145,7 @@ fn capsules(actor: &Actor, line: f64) -> Vec<Capsule> {
     let mut out = Vec::new();
     for part in &actor.model.parts {
         match part {
+            Part::Mesh{..}=>{}, // Visual meshes do not imply collision capsules.
             Part::Body { a, b, rx, rz, .. } => out.push((*a, *b, rx.0.max(rz.0) * s, rx.1.max(rz.1) * s)),
             Part::Head { joint, radius, .. } | Part::Ball { joint, radius } => out.push((*joint, *joint, radius * s, radius * s)),
             Part::Limb { chain, radii, .. } => {

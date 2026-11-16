@@ -18,3 +18,4 @@ mavian-models.workspace = true
 mavian-cpu.workspace = true
 naga = { version = "30.0.2", features = ["wgsl-in"] }
 mavian-py.workspace = true
+mavian-frame.workspace = true

@@ -17,6 +17,8 @@ hand-drawn line variation and stylized effects.
 
 - **Rigged characters:** built-in stick figure, mannequin and fighter models;
   reusable poses, pose tracks, walking, jumps and foot planting.
+- **Custom assets:** code-authored triangle meshes and glTF/GLB geometry,
+  node hierarchies, rigid attachments, flat materials and four-weight skinning.
 - **Object interactions:** grabbing, carrying, placing and pushing props;
   prioritized limb contacts, inverse kinematics and prop-clearance checks.
 - **Explicit assistance:** optional torso adjustment and bounded preparatory
@@ -128,6 +130,7 @@ output frames; `draw_on=1` updates it every frame.
 
 | Shot | What it demonstrates |
 | --- | --- |
+| [assets.py](shots/assets.py) | Code-authored and GLB-imported mechanical birds, weighted tail deformation and a detailed visual prop |
 | [three_cams.py](shots/three_cams.py) | Walking, camera cuts, fisheye and a jump past the camera |
 | [jump.py](shots/jump.py) | Jump planning, flight, landing and pose variants |
 | [interact.py](shots/interact.py) | Picking up a cup, carrying it, placing it on a crate and pushing the crate |
@@ -144,6 +147,115 @@ Select a variant with `-v`, or render every variant with `--all`:
 ./target/release/mavian render shots/interact.py -v wide
 ./target/release/mavian render shots/contacts.py --all --contacts
 ```
+
+## Create and import complex models
+
+Run the permanent example to see both authoring paths:
+
+```sh
+./target/release/mavian render shots/assets.py --all
+```
+
+The left bird is built with Python mesh data; the right bird is imported from
+[mechanical_bird.glb](assets/mechanical_bird.glb). Both have 17 material parts,
+articulated wings and heads, and a tail blended between two bones. The `rear`
+variant shows the tail. [mechanical_bird.py](assets/mechanical_bird.py) contains
+the original geometry and dependency-free GLB generator; regenerate it with
+`python3 assets/mechanical_bird.py`.
+
+### Author geometry in Python
+
+`Mesh` stores indexed triangles; `Joint` defines a hierarchy, and `MeshPart`
+attaches geometry to a joint. Parents must precede children. Models start with
+an automatically created zero-angle `rest` pose:
+
+```python
+from mavian import Actor, Joint, Material, Mesh, MeshPart, Model, keys
+
+wing = Mesh(
+    vertices=[(0, 0, 0), (0.8, -0.2, 0), (0.5, 0.2, 0)],
+    triangles=[(0, 1, 2)],
+)
+model = Model(
+    "wing",
+    joints=[Joint("root"), Joint("hinge", "root", offset=(0, 1, 0))],
+    parts=[MeshPart("panel", wing, "hinge", material=Material("#597d99", crease=55))],
+)
+model = model.with_poses({"raised": model.pose("rest", hinge=(0, 45))})
+actor = Actor(model, poses=keys({0.0: "rest", 1.0: "raised", 2.0: "rest"}), squash=0)
+```
+
+Coordinates use metres, +Y up and +Z forward. Rigid mesh vertices are local
+to their attachment joint. `Joint` and `MeshPart` accept `offset`, `rotation`
+(X/Y/Z degrees, applied as Rz × Ry × Rx) and `scale` triples. Pose angles retain
+Mavian's pitch/roll/twist conventions and are additive within the joint's rest
+orientation. `Model(..., root="joint_name")` selects the actor reference joint.
+Nothing automatically recentres, resizes or retargets an asset.
+
+For a deformable mesh, supply `Mesh(..., joints=[...], weights=[...])`, with
+four palette indices and four nonnegative weights per vertex, plus
+`MeshPart(..., bones=["bone_a", "bone_b", ...])`. Weights are normalized;
+weighted vertices use model rest coordinates, and inverse bind matrices are
+computed from the authored rest skeleton. The tail in the example demonstrates
+mixed weights. Geometry is immutable and shared between actor instances.
+
+`Material(fill=None, crease=45)` uses the scene paper color when no fill is
+provided. Boundary edges, silhouettes and edges sharper than `crease` degrees
+receive outlines; internal coplanar triangle edges do not. Equal-position UV
+splits are welded for outline topology when their bone influences also match.
+Mesh fills and contours share the same posed geometry on CPU and GPU. Mesh
+sketches and vector exports use depth-tested lines; the mesh sketch path adds
+paper but currently omits the legacy sketch ground grid and shadow blobs.
+
+### Import glTF 2.0 / GLB
+
+```python
+from pathlib import Path
+from mavian import Actor, load_gltf
+
+model = load_gltf(Path(__file__).resolve().parent / "character.glb")
+print(model.joints, model.parts)
+actor = Actor(model)
+```
+
+The importer reads the default scene (or the first scene), triangle primitives,
+node rest transforms, opaque flat material colors, rigid attachments and skins
+with up to four influences per vertex. `.glb`, relative external buffers and
+base64 buffer data URIs are supported. Imported joint names are
+`original_name#node_index`, with a synthetic `__asset_root`; inspect `model.joints`
+and author poses with `model.pose("rest", **{"joint#3": (20, 0, 0)})`.
+
+This is a geometry/rig importer, not a complete glTF player. Built-in animation
+clips require `ignore_animations=True` to import only the rest rig. Textures,
+vertex colors and transparency require `flat=True` to explicitly discard those
+appearance channels and retain opaque base-color factors. Material factors are
+converted from linear glTF RGB to the renderer's display palette; PBR lighting,
+normal maps and emissive shading are not rendered. Morph targets, sparse
+accessors, required extensions, nontriangle primitives, singular/sheared local
+node transforms and more than four influences are rejected. Cameras and lights
+are not imported. See the [glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+for the source format.
+
+Arbitrary imported rigs can be animated through pose tracks. Existing walking,
+foot-planting and humanoid interaction helpers still require their expected
+joint names and support metadata; there is no automatic humanoid retargeting
+or Python foot-mapping API yet.
+
+### Give a prop detailed geometry
+
+```python
+from mavian import Box, Prop, load_gltf
+
+visual = load_gltf("assets/mechanical_bird.glb")
+statue = Prop(Box(1.7, 1.8, 2.1), visual=visual, at=(0, 0, 1), name="bird_statue")
+```
+
+The executable demo also builds a lantern visual in code. A prop's visual model is sampled at its `rest` pose and
+follows the prop's world translation and yaw. Its materials remain separate;
+`Prop(fill="#RRGGBB")` overrides all of them. The `Box` or `Sphere` remains the
+explicit interaction, support and shadow proxy. Align the visual model's origin
+with the proxy's bottom centre. Triangle geometry does not automatically become
+a collider, and arbitrary character meshes do not add new collision response.
 
 ## Keep control of the animation
 
@@ -246,6 +358,7 @@ rendering path and produces PNG/video output through the usual pipeline.
 | Location | Responsibility |
 | --- | --- |
 | [crates/core](crates/core), [crates/graph](crates/graph) | Math, time, seeded noise, fingerprints and caching |
+| [crates/assets](crates/assets) | Validated mesh geometry, topology, transforms and glTF/GLB import |
 | [crates/rig](crates/rig), [crates/models](crates/models) | Skeletons, poses and built-in character models |
 | [crates/scene](crates/scene) | Actors, cameras, actions, contacts, props and effects |
 | [crates/frame](crates/frame) | Shared frame geometry and drawing inputs |

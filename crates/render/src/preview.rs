@@ -14,7 +14,7 @@ use std::fmt::Write;
 
 /// Drawing version: bump on any edit that changes the picture, otherwise
 /// the cache will serve old frames.
-pub const VERSION: &str = "preview-9";
+pub const VERSION: &str = "preview-10";
 
 /// bone subdivision step, world units
 const STEP: f64 = 0.05;
@@ -258,6 +258,7 @@ fn actor_items(shot: &Shot, f: &FrameState, index: usize, under: &mut Vec<String
                 let segs = [(fig.joints[*a], rx.0 * actor.scale, fig.joints[*b], rx.1 * actor.scale)];
                 volume_items(cam, &boil, &segs, ink, items);
             }
+            Part::Mesh { .. } => unreachable!("mesh scenes use the shared depth-tested vector path"),
             Part::Ball { joint, radius } => {
                 let p = fig.joints[*joint];
                 volume_items(cam, &boil, &[(p, radius * actor.scale, p, radius * actor.scale)], ink, items);
@@ -320,6 +321,22 @@ pub fn overlay_with_fires(shot: &Shot, f: &FrameState, fires: &str) -> Option<St
     ))
 }
 
+fn uses_shared_vector(shot: &Shot) -> bool {
+    shot.props.iter().any(|p| p.visual.is_some())
+        || shot.actors.iter().any(|a| {
+            a.model.parts.iter().any(|p| matches!(p, Part::Mesh { .. }))
+                || a.model
+                    .parts
+                    .iter()
+                    .map(|p| match p {
+                        Part::Limb { chain, .. } => 2 * chain.len() - 1,
+                        _ => 1,
+                    })
+                    .sum::<usize>()
+                    >= mavian_frame::PARTS_PER_ACTOR as usize
+        })
+}
+
 /// The whole frame as SVG text.
 pub fn svg(shot: &Shot, f: &FrameState) -> String {
     svg_layer(shot, f, true)
@@ -328,10 +345,12 @@ pub fn svg(shot: &Shot, f: &FrameState) -> String {
 /// The frame as SVG; without `background` — only the characters on a
 /// transparent page, to lay the sketch over other layers.
 pub fn svg_layer(shot: &Shot, f: &FrameState, background: bool) -> String {
+    if uses_shared_vector(shot) {return mavian_cpu::Cpu::new().lines_svg(shot,f,background);}
     svg_frame(shot, f, background, None)
 }
 
 pub fn svg_with_fires(shot: &Shot, f: &FrameState, background: bool, fires: &str) -> String {
+    if uses_shared_vector(shot) {return mavian_cpu::Cpu::new().lines_svg(shot,f,background).replacen("</svg>",&format!("{fires}</svg>"),1);}
     svg_frame(shot, f, background, Some(fires))
 }
 
@@ -459,8 +478,13 @@ pub fn frame_key(shot: &Shot, f: &FrameState) -> Fingerprint {
     }
     h.add(&f.drawn).add(&f.cam).add(&f.flash);
     for (i, (actor, fig)) in shot.actors.iter().zip(&f.figures).enumerate() {
-        h.add(&actor.model.name).f64(actor.scale).add(&actor.color.clone().unwrap_or_default());
-        h.add(&fig.joints).f64(fig.lift);
+        h.add(&actor.model.name)
+            .add(&format!("{:?}{:?}", actor.model.parts, actor.model.over))
+            .add(&actor.model.root)
+            .add(&actor.model.trails)
+            .f64(actor.scale)
+            .add(&actor.color.clone().unwrap_or_default());
+        h.add(&fig.joints).f64(fig.lift).add(&format!("{:?}{:?}", fig.deformation, actor.model.rig.joints())).f64(actor.model.shadow);
         // the face: head turn, blink and how it is drawn
         for r in &fig.rots {
             for row in r.0 {
@@ -484,6 +508,18 @@ pub fn frame_key(shot: &Shot, f: &FrameState) -> Fingerprint {
     // props where they are now, and wires
     for (i, p) in shot.props.iter().enumerate() {
         let (pos, rot) = shot.prop_rest(i, f.w);
+        if let Some(m) = &p.visual {
+            h.u64(1).add(&format!(
+                "{:?}{:?}{:?}{:?}{:?}",
+                m.parts,
+                m.rig.joints(),
+                m.pose(&m.rest),
+                m.rig.foot(mavian_rig::Side::L),
+                m.rig.foot(mavian_rig::Side::R)
+            ));
+        } else {
+            h.u64(0);
+        }
         h.add(&p.boil)
             .add(&format!("{:?}", p.contacts))
             .add(&p.name)

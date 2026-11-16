@@ -5,6 +5,7 @@
 //! forward kinematics, standing on the ground.
 
 mod model;
+mod mesh;
 mod rig;
 
 pub use model::{Face, Model, ModelError, Part};

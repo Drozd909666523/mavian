@@ -56,6 +56,9 @@ pub struct Joint {
     pub parent: Option<String>,
     /// where the joint is in the parent's frame
     pub offset: Vec3,
+    /// Rest orientation; animated rotation precedes the separate local scale.
+    pub basis: Mat3,
+    pub stretch: Vec3,
     /// which way is "forward" for this bone
     pub pitch_sign: f64,
     /// +1 left, −1 right, 0 centre
@@ -64,11 +67,11 @@ pub struct Joint {
 
 impl Joint {
     pub fn root(name: &str) -> Joint {
-        Joint { name: name.into(), parent: None, offset: Vec3::ZERO, pitch_sign: 1.0, side: 0.0 }
+        Joint { name: name.into(), parent: None, offset: Vec3::ZERO, pitch_sign: 1.0, side: 0.0, basis: Mat3::IDENT, stretch:Vec3{x:1.0,y:1.0,z:1.0} }
     }
 
     pub fn new(name: &str, parent: &str, offset: (f64, f64, f64)) -> Joint {
-        Joint { name: name.into(), parent: Some(parent.into()), offset: offset.into(), pitch_sign: 1.0, side: 0.0 }
+        Joint { name: name.into(), parent: Some(parent.into()), offset: offset.into(), pitch_sign: 1.0, side: 0.0, basis: Mat3::IDENT, stretch:Vec3{x:1.0,y:1.0,z:1.0} }
     }
 
     pub fn pitch(mut self, sign: f64) -> Joint {
@@ -108,6 +111,9 @@ impl Rig {
         let mut index = HashMap::new();
         let mut parents = Vec::new();
         for (i, j) in joints.iter().enumerate() {
+            if !mavian_assets::finite(j.offset) || !mavian_assets::finite(j.stretch) || j.stretch.to_array().iter().any(|s|s.abs()<1e-12) || j.basis.0.iter().flatten().any(|x|!x.is_finite()) || !j.pitch_sign.is_finite() || !j.side.is_finite() {
+                return Err(RigError(format!("joint {} has nonfinite rest data",j.name)));
+            }
             let parent = match &j.parent {
                 None => None,
                 Some(p) => Some(*index.get(p).ok_or_else(|| {
@@ -208,10 +214,10 @@ impl Rig {
         let mut pts = Vec::with_capacity(self.len());
         let mut rots: Vec<Mat3> = Vec::with_capacity(self.len());
         for (i, j) in self.joints.iter().enumerate() {
-            let local = joint_rot(j, p.angles[i]);
+            let local = j.basis * joint_rot(j, p.angles[i]) * Mat3([[j.stretch.x,0.0,0.0],[0.0,j.stretch.y,0.0],[0.0,0.0,j.stretch.z]]);
             match self.parents[i] {
                 None => {
-                    pts.push(Vec3::ZERO);
+                    pts.push(Mat3::rot_y(facing)*(j.offset * scale));
                     rots.push(Mat3::rot_y(facing) * local);
                 }
                 Some(pi) => {
@@ -235,7 +241,7 @@ impl Rig {
         };
         let root = v3(xz.0, lift - low, xz.1);
         let joints = pts.into_iter().map(|q| q + root).collect();
-        Figure { joints, rots, pivot: v3(root.x, lift, root.z), lift }
+        Figure { joints, rots, deformation:Mat3::IDENT, pivot: v3(root.x, lift, root.z), lift }
     }
 }
 
@@ -372,6 +378,8 @@ impl<'a> PoseBuilder<'a> {
 pub struct Figure {
     pub joints: Vec<Vec3>,
     pub rots: Vec<Mat3>,
+    /// Accumulated world-space squash/stretch for arbitrary mesh vertices.
+    pub deformation: Mat3,
     /// point at support level under the root
     pub pivot: Vec3,
     pub lift: f64,
@@ -384,6 +392,7 @@ impl Figure {
         Figure {
             joints: self.joints.iter().map(|&p| pv + m * (p - pv)).collect(),
             rots: self.rots.clone(),
+            deformation: m * self.deformation,
             pivot: pv,
             lift: self.lift,
         }
