@@ -9,6 +9,7 @@
 
 mod assets;
 mod drawing;
+mod projection;
 use drawing::{PyVectorPath,PyContour,PyRibbon,PyDrawing};
 use assets::{PyJoint,PyMesh,PyMaterial,PyMeshPart};
 use mavian_core::{ClockKind, Ease, Keys, Track, Vec3};
@@ -356,6 +357,19 @@ impl PyModel {
     fn with_drawing(&self,drawing:&Bound<'_,PyDrawing>)->PyResult<Self> {
         let mut model=(*self.model).clone();model.drawing=Some(drawing.get().resolve(&model.rig)?);
         model.validate().map_err(|e|PyValueError::new_err(e.0))?;Ok(Self{model:Arc::new(model)})
+    }
+    #[pyo3(signature=(projections, *, tolerance=0.002, overlays=None))]
+    fn with_projections(&self, projections: &Bound<'_,PyDict>, tolerance:f64,overlays:Option<&Bound<'_,PyDrawing>>)->PyResult<Self> {
+        projection::with_projections(&self.model,projections,tolerance,overlays)
+    }
+    #[staticmethod]
+    #[pyo3(signature=(name, parents, projections, *, feet=None, tolerance=0.002, overlays=None, shadow=0.0))]
+    fn from_projections(name:&str,parents:&Bound<'_,PyDict>,projections:&Bound<'_,PyDict>,feet:Option<Vec<(String,String,String)>>,tolerance:f64,overlays:Option<&Bound<'_,PyDrawing>>,shadow:f64)->PyResult<Self> {
+        projection::from_projections(name,parents,projections,feet.unwrap_or_default(),tolerance,overlays,shadow)
+    }
+    #[pyo3(signature=(view, *, pose=None))]
+    fn projection_joints(&self,view:&Bound<'_,PyAny>,pose:Option<&str>)->PyResult<std::collections::BTreeMap<String,(f64,f64)>> {
+        projection::joint_marks(&self.model,view,pose)
     }
     #[getter]
     fn drawing_parts(&self)->Vec<String> {self.model.drawing.as_ref().map_or_else(Vec::new,|d|d.parts().iter().map(|p|p.name.clone()).collect())}
@@ -1468,6 +1482,7 @@ fn mavian(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyContour>()?;
     m.add_class::<PyRibbon>()?;
     m.add_class::<PyDrawing>()?;
+    m.add_class::<projection::PyProjection>()?;
     m.add_class::<PyMesh>()?;
     m.add_class::<PyMaterial>()?;
     m.add_class::<PyJoint>()?;

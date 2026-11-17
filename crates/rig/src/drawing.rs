@@ -144,18 +144,41 @@ pub enum Paint {
     Ink,
     Color([f32; 4]),
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DrawView {
     pub joint: usize,
     pub paths: BTreeMap<i32, VectorPath>,
     pub visible: Option<(f64, f64)>,
+    /// Complete projection keys, including views where this part is absent.
+    pub presence: BTreeMap<i32, f64>,
+    pub over: BTreeMap<i32, Vec<String>>,
 }
 impl DrawView {
     pub fn visibility(&self, angle: f64) -> f64 {
-        self.visible.map_or(1.0, |(a, b)| ((angle - a) / 10.0).clamp(0.0, 1.0).min(((b - angle) / 10.0).clamp(0.0, 1.0)))
+        let range = self.visible.map_or(1.0, |(a, b)| ((angle - a) / 10.0).clamp(0.0, 1.0).min(((b - angle) / 10.0).clamp(0.0, 1.0)));
+        let mut keys: Vec<_> = self.presence.iter().map(|(a, w)| (*a as f64, *w)).collect();
+        if keys.is_empty() {
+            return range;
+        }
+        keys.insert(0, (keys.last().unwrap().0 - 360.0, keys.last().unwrap().1));
+        keys.push((keys[1].0 + 360.0, keys[1].1));
+        range
+            * keys
+                .windows(2)
+                .find_map(|w| {
+                    (angle >= w[0].0 && angle <= w[1].0).then(|| {
+                        let u = (angle - w[0].0) / (w[1].0 - w[0].0);
+                        w[0].1 + (w[1].1 - w[0].1) * u
+                    })
+                })
+                .unwrap_or(0.0)
+    }
+    pub fn over_at(&self, angle: f64) -> &[String] {
+        let distance = |a: i32| ((angle - a as f64 + 180.0).rem_euclid(360.0) - 180.0).abs();
+        self.over.iter().min_by(|(a, _), (b, _)| distance(**a).total_cmp(&distance(**b))).map_or(&[], |(_, v)| v)
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DrawStyle {
     pub view: Option<DrawView>,
     pub frame: Option<String>,
@@ -215,7 +238,7 @@ pub struct DrawPart {
 impl DrawPart {
     pub fn touches(&self, j: usize) -> bool {
         match &self.kind {
-            DrawKind::Contour { joint, .. } => *joint == j,
+            DrawKind::Contour { joint, end, .. } => *joint == j || *end == Some(j),
             DrawKind::Ribbon { joints, .. } => joints.last() == Some(&j),
         }
     }
@@ -343,6 +366,8 @@ impl Drawing {
             if let Some(view) = &p.style.view {
                 if view.joint >= rig.len()
                     || view.paths.keys().any(|a| *a < -180 || *a >= 180)
+                    || view.presence.iter().any(|(a, w)| *a < -180 || *a >= 180 || !w.is_finite() || !(0.0..=1.0).contains(w))
+                    || view.over.iter().any(|(a, names)| *a < -180 || *a >= 180 || names.iter().any(|n| n == &p.name || self.part(n).is_none()))
                     || view.visible.is_some_and(|(a, b)| !a.is_finite() || !b.is_finite() || a >= b || a < -180.0 || b > 180.0)
                 {
                     return Err(ModelError("invalid vector view anchors or angle range".into()));

@@ -47,7 +47,7 @@ struct Targets {
 }
 
 /// Version of the GPU drawing: bump on any edit that changes the picture.
-pub const VERSION: &str = "gpu-50";
+pub const VERSION: &str = "gpu-52";
 
 pub struct Gpu {
     device: wgpu::Device,

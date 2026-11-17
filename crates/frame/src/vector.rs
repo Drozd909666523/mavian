@@ -192,9 +192,18 @@ fn join_contours(
                         joins.push((ids[i][0], target, (center.x, center.y), center.scale * actor.scale * widths[0] * 2.8));
                     }
                 }
-                DrawKind::Contour { .. } => {
+                DrawKind::Contour { joint, end, .. } => {
                     if let Some(ts) = triangles.get(&ids[i][0]) {
                         let points: Vec<_> = ts.iter().flatten().copied().collect();
+                        if let Some(end) = end
+                            && let (Some(a), Some(z)) = (b.cam.project(fig.joints[*joint]), b.cam.project(fig.joints[*end]))
+                        {
+                            let d = (z.x - a.x, z.y - a.y);
+                            let len = length(d);
+                            let width = points.iter().map(|p| ((p.0 - a.x) * d.1 - (p.1 - a.y) * d.0).abs() / len.max(1e-8)).fold(0.0, f64::max);
+                            joins.push((ids[i][0], target, (a.x, a.y), width * 2.8));
+                            continue;
+                        }
                         let lo = (points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min), points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min));
                         let hi = (
                             points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max),
@@ -292,9 +301,25 @@ pub(super) fn actor(
     for (k, part) in drawing.parts().iter().enumerate() {
         let id = ids[k][0];
         let start = b.out.len();
+        let frame = part.style.frame.as_deref().map(|n| &drawing.parts()[drawing.part(n).unwrap()]).unwrap_or(part);
+        let angle = {
+            let anchor = match &frame.kind {
+                DrawKind::Contour { joint, .. } => *joint,
+                DrawKind::Ribbon { joints, .. } => joints[0],
+            };
+            let joint = frame.style.view.as_ref().map_or(anchor, |v| v.joint);
+            let view = (f.cam.pos - fig.joints[joint]).norm();
+            let rot = fig.rots[joint];
+            (m::atan2(view.dot(rot.col(0).norm()), view.dot(rot.col(2).norm())).to_degrees() + 180.0).rem_euclid(360.0) - 180.0
+        };
         let over_start = overrides.len() as u32;
         for (a, below) in drawing.over() {
             if a == &part.name {
+                overrides.push(ids[drawing.part(below).unwrap()][0]);
+            }
+        }
+        if let Some(view) = &part.style.view {
+            for below in view.over_at(angle) {
                 overrides.push(ids[drawing.part(below).unwrap()][0]);
             }
         }
@@ -316,7 +341,6 @@ pub(super) fn actor(
         let shift = part.style.depth * actor.scale;
         match &part.kind {
             DrawKind::Contour { .. } => {
-                let frame = part.style.frame.as_deref().map(|n| &drawing.parts()[drawing.part(n).unwrap()]).unwrap_or(part);
                 let DrawKind::Contour { joint, end, orient, .. } = &frame.kind else { unreachable!("validated contour frame") };
                 let anchor = part.style.landmark.map_or(fig.joints[*joint], |p| {
                     fig.joints[*joint] + fig.deformation * fig.rots[*joint] * (Vec3 { x: p[0], y: p[1], z: p[2] } * actor.scale)
@@ -354,12 +378,6 @@ pub(super) fn actor(
                 let right = (-up.1, up.0);
                 let ys = if destination.is_some() { len } else { origin.scale * actor.scale };
                 let xs = origin.scale * actor.scale;
-                let angle = {
-                    let joint = frame.style.view.as_ref().map_or(*joint, |v| v.joint);
-                    let view = (f.cam.pos - fig.joints[joint]).norm();
-                    let rot = fig.rots[joint];
-                    (m::atan2(view.dot(rot.col(0).norm()), view.dot(rot.col(2).norm())).to_degrees() + 180.0).rem_euclid(360.0) - 180.0
-                };
                 let visibility = part.style.view.as_ref().map_or(1.0, |v| v.visibility(angle));
                 if visibility == 0.0 {
                     continue;

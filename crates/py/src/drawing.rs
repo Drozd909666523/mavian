@@ -62,7 +62,7 @@ impl PyVectorPath {
     }
 }
 impl PyVectorPath {
-    fn path(&self) -> PyResult<VectorPath> {
+    pub(super) fn path(&self) -> PyResult<VectorPath> {
         VectorPath::new(self.commands.clone()).map_err(|e| PyValueError::new_err(e.0))
     }
 }
@@ -95,7 +95,7 @@ fn paths(dict: Option<&Bound<'_, PyDict>>) -> PyResult<BTreeMap<String, VectorPa
     )
 }
 #[derive(Clone)]
-enum SpecKind {
+pub(super) enum SpecKind {
     Contour {
         joint: String,
         end: Option<String>,
@@ -110,18 +110,18 @@ enum SpecKind {
     },
 }
 #[derive(Clone)]
-struct Spec {
-    name: String,
-    kind: SpecKind,
-    style: DrawStyle,
-    views: BTreeMap<i32, VectorPath>,
-    view_joint: Option<String>,
-    visible: Option<(f64, f64)>,
+pub(super) struct Spec {
+    pub name: String,
+    pub kind: SpecKind,
+    pub style: DrawStyle,
+    pub views: BTreeMap<i32, VectorPath>,
+    pub view_joint: Option<String>,
+    pub visible: Option<(f64, f64)>,
 }
 #[pyclass(name = "Contour", frozen)]
 #[derive(Clone)]
 pub struct PyContour {
-    spec: Spec,
+    pub(super) spec: Spec,
 }
 #[pymethods]
 impl PyContour {
@@ -203,8 +203,8 @@ impl PyRibbon {
 }
 #[pyclass(name = "Drawing", frozen)]
 pub struct PyDrawing {
-    parts: Vec<Spec>,
-    over: Vec<(String, String)>,
+    pub(super) parts: Vec<Spec>,
+    pub(super) over: Vec<(String, String)>,
 }
 #[pymethods]
 impl PyDrawing {
@@ -256,6 +256,8 @@ impl PyDrawing {
                         joint: p.view_joint.as_deref().map(joint).transpose()?.unwrap_or(anchor),
                         paths: p.views.clone(),
                         visible: p.visible,
+                        presence: BTreeMap::new(),
+                        over: BTreeMap::new(),
                     });
                 }
                 Ok(DrawPart { name: p.name.clone(), kind, style })

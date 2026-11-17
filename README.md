@@ -154,6 +154,96 @@ Select a variant with `-v`, or render every variant with `--all`:
 
 ## Draw a vector character
 
+### Build a complete character from projections
+
+```sh
+./target/release/mavian render shots/projections.py --all
+```
+
+[The character asset](assets/projection_character.py) defines full orthographic
+drawings with named joint marks and body parts. It supplies front, right, back,
+left and four three-quarter pages; authors supply only 2D coordinates and paths.
+[The shot](shots/projections.py) demonstrates a full turn, waving/crouching,
+four simultaneous views, and cup interaction using an existing motion rig.
+The new character contains no authored mesh, skin weights or ribbon limbs.
+
+Each `Projection(joints, parts, over=...)` is a whole drawing in **metres**, X
+right and Y up, with a shared origin, scale and reference pose across pages.
+`joints` maps names to marked `(x,y)` positions, including hidden joints.
+`parts` contains named `Contour` paths in the page's absolute coordinates.
+Bindings (`joint`, `end`, `orient`, `frame`) identify which marks carry a part;
+the compiler calculates local coordinates and all per-part angular paths.
+
+```python
+from mavian import Model, Projection
+
+projections = {
+    "front": Projection(front_marks, front_parts),
+    "right": Projection(right_marks, right_parts),
+    "back": Projection(back_marks, back_parts),
+    "left": Projection(left_marks, left_parts),
+}
+model = Model.from_projections(
+    "hero", parents, projections,
+    feet=[("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")],
+    shadow=0.28,
+)
+```
+
+Here the mark dictionaries, contour lists and `parents` mapping are authored
+input; the linked asset is a complete runnable example. `parents` maps every
+joint name to its parent, with one `None` root; input order need not be sorted.
+The compiler recovers rest joint X/Y from the front and depth from the right
+view, then derives local bone offsets. All four sides are required explicitly;
+the left side is not silently assumed symmetric. Additional integer azimuths
+in `[-180,180]` supply corrective views. Angles are **camera azimuths**: right
+means a camera on the character's +X side. The coordinate conventions are
+front `(x,y)`, right `(-z,y)`, back `(-x,y)`, left `(z,y)`. Mark consistency
+is checked across every view, with a default `tolerance=0.002` metres. Invalid
+marks, mismatched bindings/materials, winding or path commands fail at loading.
+
+For an existing motion/contact rig, use:
+
+```python
+from mavian import MANNEQUIN
+
+model = MANNEQUIN.with_projections(projections)
+blank_front_marks = MANNEQUIN.projection_joints("front", pose="stand")
+```
+
+`with_projections` registers the drawings on the existing joint spans, retaining
+that rig's dimensions, poses, feet and physical proxies. It requires the same
+joint names; it does not resize the skeleton to match the source pages.
+`from_projections` instead builds a new rig with a `rest` pose from the marks;
+its joint axes use the normal generic joint conventions and `_l`/`_r` side
+signs. Named foot lengths are derived from the reconstructed heel/toe marks.
+The new rig has no inferred collision volumes. Use a suitable template for
+existing interactions, or supply physical proxies separately through the
+lower-level model APIs.
+
+Corresponding parts must use the same path commands, binding, material and masks
+in every supplied view. Omit an invisible part from that page: presence blends
+cyclically between views, shrinking about the interpolated path centre; at an
+absent key it emits no geometry. Shared head/body frames keep details together,
+while masks and same-color roots join the assembled drawing. A page's `over`
+pairs apply at its nearest view key, with the ordinary depth bias; the engine
+does not infer painter order from list order. Split articulated limbs at their
+joints so each path follows its bone. Root joins on spanning contours trim only
+near the attachment, preserving distal crossing outlines.
+
+Optional `overlays=Drawing(...)` adds low-level morphs, replacements or
+contact-owned finger paths to either constructor. Overlays may reference the
+compiled parts in masks/roots. The interaction variant uses this for `grip=True`
+details without manually timing their visibility. `shadow=0.0` is the new-model
+default; a supplied value sets its ground shadow radius in metres.
+
+This workflow compiles **labelled vector projections**. It does not segment a
+PNG, import arbitrary SVG documents, reconstruct a continuous body surface, or
+infer hidden-side artwork. Intermediate views blend authored paths; pitch,
+extreme perspective and new silhouettes may need extra drawing controls.
+
+### Lower-level drawing controls
+
 ```sh
 ./target/release/mavian render shots/vector.py --all
 ```

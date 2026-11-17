@@ -65,7 +65,13 @@ fn angular_paths_interpolate_cyclically_and_reject_incompatible_keys() {
     let mut p = contour();
     let base = triangle();
     let target = VectorPath::new(vec![C::Move((0., 0.)), C::Line((2., 0.)), C::Line((0., 1.)), C::Close]).unwrap();
-    p.style.view = Some(mavian_rig::DrawView { joint: 0, paths: BTreeMap::from([(90, target.clone()), (-180, base)]), visible: None });
+    p.style.view = Some(mavian_rig::DrawView {
+        joint: 0,
+        paths: BTreeMap::from([(90, target.clone()), (-180, base)]),
+        visible: None,
+        presence: BTreeMap::new(),
+        over: BTreeMap::new(),
+    });
     assert_eq!(p.view_path(&BTreeMap::new(), None, 45.).unwrap().commands()[1], C::Line((1.5, 0.)));
     assert_eq!(p.view_path(&BTreeMap::new(), None, 90.).unwrap(), target);
     let a = p.view_path(&BTreeMap::new(), None, 179.999).unwrap();
@@ -79,7 +85,13 @@ fn angular_paths_interpolate_cyclically_and_reject_incompatible_keys() {
 fn mirrored_angular_winding_is_rejected_instead_of_collapsing_between_keys() {
     let mut p = contour();
     let mirrored = VectorPath::new(vec![C::Move((0., 0.)), C::Line((-1., 0.)), C::Line((0., 1.)), C::Close]).unwrap();
-    p.style.view = Some(mavian_rig::DrawView { joint: 0, paths: BTreeMap::from([(90, mirrored)]), visible: None });
+    p.style.view = Some(mavian_rig::DrawView {
+        joint: 0,
+        paths: BTreeMap::from([(90, mirrored)]),
+        visible: None,
+        presence: BTreeMap::new(),
+        over: BTreeMap::new(),
+    });
     assert!(Drawing::new(vec![p], Vec::new(), &rig()).unwrap_err().0.contains("winding"));
 }
 #[test]
@@ -120,4 +132,28 @@ fn grip_drawings_reject_spans_shared_frames_and_explicit_orientation() {
         *end = None;
     }
     assert!(Drawing::new(vec![contour(), p], Vec::new(), &rig()).is_err());
+}
+
+#[test]
+fn projection_presence_and_layer_rules_sample_cyclically() {
+    let mut part = contour();
+    let view = mavian_rig::DrawView {
+        joint: 0,
+        paths: BTreeMap::new(),
+        visible: None,
+        presence: BTreeMap::from([(-180, 0.), (-90, 0.), (0, 1.), (90, 0.)]),
+        over: BTreeMap::from([(-180, vec!["rear".into()]), (0, vec!["front".into()])]),
+    };
+    assert_eq!(view.visibility(0.), 1.);
+    assert_eq!(view.visibility(45.), 0.5);
+    assert_eq!(view.visibility(-45.), 0.5);
+    assert_eq!(view.visibility(179.9), 0.);
+    assert_eq!(view.over_at(179.9), ["rear"]);
+    assert_eq!(view.over_at(-179.9), ["rear"]);
+    part.style.view = Some(view);
+    assert!(Drawing::new(vec![part.clone()], Vec::new(), &rig()).unwrap_err().0.contains("view anchors"));
+    let view = part.style.view.as_mut().unwrap();
+    view.over.clear();
+    view.presence.insert(0, f64::NAN);
+    assert!(Drawing::new(vec![part], Vec::new(), &rig()).is_err());
 }
