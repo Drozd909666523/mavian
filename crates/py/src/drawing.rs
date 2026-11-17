@@ -126,7 +126,7 @@ pub struct PyContour {
 #[pymethods]
 impl PyContour {
     #[new]
-    #[pyo3(signature=(name,joint,path,*,end=None,orient=None,fill=Some("paper"),line=0.6,depth=0.0,morphs=None,variants=None,views=None,view_joint=None,visible=None,frame=None,clip=None,covered_by=None,clip_to_frame=true,at=None,forward=0.0,root=None))]
+    #[pyo3(signature=(name,joint,path,*,end=None,orient=None,fill=Some("paper"),line=0.6,depth=0.0,morphs=None,variants=None,views=None,view_joint=None,visible=None,frame=None,clip=None,covered_by=None,clip_to_frame=true,at=None,forward=0.0,root=None,grip=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         name: String,
@@ -149,11 +149,13 @@ impl PyContour {
         at: Option<(f64, f64)>,
         forward: f64,
         root: Option<String>,
+        grip: bool,
     ) -> PyResult<Self> {
         let mut style = style(fill, line, depth)?;
         style.clip = clip.or_else(|| if clip_to_frame { frame.clone() } else { None });
         style.landmark = at.map(|(x, y)| [x, y, forward]).or_else(|| (forward != 0.0).then_some([0.0, 0.0, forward]));
         style.root = root;
+        style.grip = grip;
         style.frame = frame;
         style.covered_by = covered_by.unwrap_or_default();
         Ok(Self {

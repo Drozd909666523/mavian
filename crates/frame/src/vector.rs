@@ -259,6 +259,13 @@ fn paint(p: &Paint, paper: [f32; 4], ink: [f32; 4]) -> [f32; 4] {
         Paint::Color(c) => *c,
     }
 }
+pub(super) fn held_by(motion: Option<&mavian_scene::Motion>) -> Option<(usize, usize)> {
+    match motion? {
+        mavian_scene::Motion::Held { actor, hand, .. } => Some((*actor, *hand)),
+        mavian_scene::Motion::Above { held, .. } => held_by(Some(held)),
+        _ => None,
+    }
+}
 #[allow(clippy::too_many_arguments)]
 pub(super) fn actor(
     b: &mut Builder,
@@ -315,6 +322,14 @@ pub(super) fn actor(
                     fig.joints[*joint] + fig.deformation * fig.rots[*joint] * (Vec3 { x: p[0], y: p[1], z: p[2] } * actor.scale)
                 });
                 let Some(origin) = f.cam.project(anchor) else { continue };
+                let grip = if part.style.grip {
+                    let Some(prop) = shot.props.iter().position(|p| held_by(p.segment(f.w)) == Some((index, *joint))) else { continue };
+                    let (pos, _) = shot.prop_rest(prop, f.w);
+                    let Some(center) = f.cam.project(pos + Vec3::UP * (shot.props[prop].shape.top() * 0.5)) else { continue };
+                    Some((center.x - origin.x, center.y - origin.y))
+                } else {
+                    None
+                };
                 let destination = match end {
                     Some(j) => {
                         let Some(p) = f.cam.project(fig.joints[*j]) else { continue };
@@ -322,7 +337,9 @@ pub(super) fn actor(
                     }
                     None => None,
                 };
-                let axis = if let Some(e) = &destination {
+                let axis = if let Some(direction) = grip {
+                    direction
+                } else if let Some(e) = &destination {
                     (e.x - origin.x, e.y - origin.y)
                 } else if let Some([a, z]) = orient {
                     match (f.cam.project(fig.joints[*a]), f.cam.project(fig.joints[*z])) {

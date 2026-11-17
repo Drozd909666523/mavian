@@ -161,9 +161,11 @@ pub struct DrawStyle {
     pub frame: Option<String>,
     /// Project an XY facial landmark with a forward offset in the parent frame.
     pub landmark: Option<[f64; 3]>,
+    /// Contact-facing contour shown only while its joint holds a prop.
+    pub grip: bool,
     pub clip: Option<String>,
     pub covered_by: Vec<String>,
-    /// Seamless attachment near the first ribbon joint.
+    /// Seamless attachment near a ribbon root or within a contour's bounds.
     pub root: Option<String>,
     pub foreshorten: f64,
     pub fill: Option<Paint>,
@@ -181,6 +183,7 @@ impl Default for DrawStyle {
             view: None,
             frame: None,
             landmark: None,
+            grip: false,
             clip: None,
             covered_by: Vec::new(),
             root: None,
@@ -327,6 +330,9 @@ impl Drawing {
                 if !matches!(parent.kind, DrawKind::Contour { end: None, .. }) {
                     return Err(ModelError("landmarks require a point-anchored contour frame".into()));
                 }
+            }
+            if p.style.grip && (!matches!(p.kind, DrawKind::Contour { end: None, orient: None, .. }) || p.style.frame.is_some()) {
+                return Err(ModelError("grip drawings require an independent point-anchored contour without orient".into()));
             }
             if let Some(name) = &p.style.frame {
                 let parent = &self.parts[self.part(name).unwrap()];

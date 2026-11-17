@@ -300,10 +300,29 @@ The correction blends from zero at ratio 0.55 to full at 0.30, retaining the
 first and last projected anchors. Default is 0.0. It changes only drawn
 intermediate controls; it does not move IK joints or grip endpoints.
 
+A point-anchored `Contour(..., grip=True)` draws an explicitly authored closed
+hand or finger detail while its joint actually holds a prop. Local origin stays
+at the final hand joint; local +Y points towards the projected centre of that
+prop, and both coordinates remain in metres. It appears only for `Held` motion
+(including a held item being lowered above a support), so failed acquisition,
+approach and completed release do not leave floating fingers. It requires no
+`end`, `orient` or shared `frame`. The renderer places this contour above only
+the item held by that joint; the ordinary palm and sleeve retain their existing
+behind-item ordering. This changes drawings, not hand poses, contact targets,
+grip offsets or prop trajectories. A nearly end-on grip uses screen up when
+the projected hand-to-centre direction is degenerate. Finger shape, reach and
+proportions remain authored; this is not finger IK or automatic handle grasping.
+
+The vector example uses angular shoe outlines with a raised upper and an inset
+sole instead of foot-to-toe ribbon capsules. Both projected support anchors
+remain inside the shoe throughout its turn. Masked side panels on the trousers
+change with the view; these are authored vector fills, not mesh lighting.
+
 View drawings must be supplied by the author. The engine does not automatically
 choose expressions from actions, import SVG documents or raster cutouts,
-or supply a general graphic-constraint solver. Expressions and hand
-states are authored explicitly. Legacy `face` / `blink` settings affect the
+or supply a general graphic-constraint solver. Expressions and hand shapes
+are authored explicitly; `grip=True` gates visibility on actual ownership.
+Legacy `face` / `blink` settings affect the
 native face; vector facial features use drawing controls. Parts whose required
 anchors are behind the camera are omitted. Mesh-only prop visuals remain a
 separate feature; vector prop appearances are not implemented. Vector sketches

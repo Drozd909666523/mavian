@@ -98,3 +98,26 @@ fn facial_landmarks_need_a_valid_point_frame_and_finite_offsets() {
     p.style.landmark = Some([0.0, f64::NAN, 0.0]);
     assert!(Drawing::new(vec![parent, p], Vec::new(), &rig()).is_err());
 }
+
+#[test]
+fn grip_drawings_reject_spans_shared_frames_and_explicit_orientation() {
+    let mut p = contour();
+    p.style.grip = true;
+    assert!(Drawing::new(vec![p.clone()], Vec::new(), &rig()).unwrap_err().0.contains("grip drawings"));
+    if let DrawKind::Contour { end, .. } = &mut p.kind {
+        *end = None;
+    }
+    assert!(Drawing::new(vec![p.clone()], Vec::new(), &rig()).is_ok());
+    if let DrawKind::Contour { orient, .. } = &mut p.kind {
+        *orient = Some([0, 1]);
+    }
+    assert!(Drawing::new(vec![p], Vec::new(), &rig()).is_err());
+    let mut p = contour();
+    p.name = "child".into();
+    p.style.grip = true;
+    p.style.frame = Some("body".into());
+    if let DrawKind::Contour { end, .. } = &mut p.kind {
+        *end = None;
+    }
+    assert!(Drawing::new(vec![contour(), p], Vec::new(), &rig()).is_err());
+}

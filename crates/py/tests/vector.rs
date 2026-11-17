@@ -149,6 +149,7 @@ fn screen_triangles(shot: &Shot, frame: &mavian_scene::FrameState, mesh: &mavian
         .0
         .iter()
         .chain(mesh.top.as_chunks::<3>().0)
+        .chain(mesh.contacts.as_chunks::<3>().0)
         .filter(|t| t[0].id == id)
         .map(|t| {
             t.map(|v| {
@@ -255,6 +256,86 @@ fn nose_stays_on_the_face_at_three_quarters_and_enters_the_profile_silhouette() 
             assert!(screen_triangles(&shot, &f, &mesh, id(far)).is_empty());
             let eye = screen_triangles(&shot, &f, &mesh, id(near));
             assert!((bound(&nose, right) - bound(&eye, right)) * sign > 2.0, "nose is behind the eye at {n}");
+        }
+    }
+}
+
+#[test]
+fn turning_shoes_contain_both_support_anchors_and_keep_a_raised_upper_and_inset_sole() {
+    let shot = shots().into_iter().find(|(n, _)| n.ends_with("turn")).unwrap().1;
+    let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
+    let tl = shot.timeline();
+    for n in 0..tl.len() {
+        let f = shot.frame(&tl, n);
+        let mesh = mavian_frame::build(&shot, &f);
+        for side in ["l", "r"] {
+            let shoe = screen_triangles(&shot, &f, &mesh, drawing.part(&format!("shoe_{side}")).unwrap() as u32 + 1);
+            let sole = screen_triangles(&shot, &f, &mesh, drawing.part(&format!("sole_{side}")).unwrap() as u32 + 1);
+            let foot = f.cam.project(f.figures[0].joints[shot.actors[0].model.rig.joint(&format!("foot_{side}")).unwrap()]).unwrap();
+            for anchor in ["foot", "toe"] {
+                let p = f.cam.project(f.figures[0].joints[shot.actors[0].model.rig.joint(&format!("{anchor}_{side}")).unwrap()]).unwrap();
+                assert!(shoe.iter().any(|t| inside_triangle((p.x, p.y), t, -0.02)), "{anchor}_{side} outside shoe at {n}");
+            }
+            let top = shoe.iter().flatten().map(|p| p.1).fold(f64::INFINITY, f64::min);
+            assert!(foot.y - top > foot.scale * 0.055, "shoe upper collapsed at {n}");
+            let ratio = sole.iter().map(triangle_area).sum::<f64>() / shoe.iter().map(triangle_area).sum::<f64>();
+            assert!((0.03..0.25).contains(&ratio), "sole volume at {n}: {ratio}");
+            for p in sole.iter().flatten() {
+                assert!(shoe.iter().any(|t| inside_triangle(*p, t, -0.02)), "sole detached at {n}");
+            }
+        }
+    }
+}
+
+#[test]
+fn closed_grip_wraps_the_actual_cup_and_only_its_fingers_override_the_held_prop() {
+    for (name, shot) in shots().into_iter().filter(|(n, _)| n == "vector" || n.ends_with("profile")) {
+        let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
+        let id = |name: &str| drawing.part(name).unwrap() as u32 + 1;
+        let tl = shot.timeline();
+        for n in [0, 23, 24, 35, 57, 58, 71] {
+            let f = shot.frame(&tl, n);
+            let mesh = mavian_frame::build(&shot, &f);
+            let grip = screen_triangles(&shot, &f, &mesh, id("grip_r"));
+            let held = (24..58).contains(&n);
+            assert_eq!(!grip.is_empty(), held, "{name} grip lifecycle at {n}");
+            assert!(screen_triangles(&shot, &f, &mesh, id("grip_l")).is_empty());
+            if !held {
+                continue;
+            }
+            let hand = shot.actors[0].model.rig.joint("hand_r").unwrap();
+            let p = f.cam.project(f.figures[0].joints[hand]).unwrap();
+            assert!(grip.iter().any(|t| inside_triangle((p.x, p.y), t, -0.02)), "grip detached from wrist");
+            let first_prop = 1 + ((drawing.parts().len() + 1) as u32).max(mavian_frame::PARTS_PER_ACTOR);
+            let cup_id = first_prop + 1;
+            let cup = screen_triangles(&shot, &f, &mesh, cup_id);
+            let over = |a: u32, b: u32| {
+                let p = &mesh.parts[a as usize];
+                mesh.overrides[p.over_start as usize..(p.over_start + p.over_count) as usize].contains(&b)
+            };
+            assert!(over(id("grip_r"), cup_id) && over(id("fingers_r"), cup_id));
+            assert!(!over(cup_id, id("grip_r")) && over(cup_id, id("hand_r")));
+            assert!(!over(id("grip_r"), first_prop), "grip incorrectly overrides the support");
+            let overlap = grip
+                .iter()
+                .map(|t| ((t[0].0 + t[1].0 + t[2].0) / 3., (t[0].1 + t[1].1 + t[2].1) / 3.))
+                .filter(|p| cup.iter().any(|t| inside_triangle(*p, t, 0.01)))
+                .count();
+            assert!(overlap > 0, "{name} fingers only touch the cup tangentially at {n}");
+            if n == 35 {
+                let pixels = mavian_cpu::Cpu::new().render(&shot, &f, mavian_frame::Layers { paint: true, lines: false, ids: false });
+                let mut visible = 0;
+                for (i, rgba) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                    let p = ((i % shot.size.0 as usize) as f64 + 0.5, (i / shot.size.0 as usize) as f64 + 0.5);
+                    if rgba[..3] == [228, 177, 139]
+                        && grip.iter().any(|t| inside_triangle(p, t, 0.1))
+                        && cup.iter().any(|t| inside_triangle(p, t, 0.1))
+                    {
+                        visible += 1;
+                    }
+                }
+                assert!(visible > 4, "{name}: contact pass hid the fingers, {visible} skin pixels on cup");
+            }
         }
     }
 }

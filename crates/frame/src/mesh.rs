@@ -858,16 +858,13 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
         let width = PROP_LINE * st.line * line_px(s, s, st, 0.0);
         let fill = prop.fill.as_deref().map(color).unwrap_or(paper);
         parts[id as usize] = PartStyle { fill, line: ink_default, sref: s as f32, ..Default::default() };
-        let held = prop.contacts.iter().find(|c| c.0 <= f.w && f.w <= c.1).map(|c| (c.2,c.3)).or_else(|| match prop.segment(f.w) {
-            Some(mavian_scene::Motion::Held { actor, hand, .. }) => Some((*actor,*hand)),
-            Some(mavian_scene::Motion::Above { held, .. }) => match held.as_ref() { mavian_scene::Motion::Held { actor, hand, .. } => Some((*actor,*hand)), _ => None },
-            _ => None,
-        });
+        let owner = vector::held_by(prop.segment(f.w));
+        let held = prop.contacts.iter().find(|c| c.0 <= f.w && f.w <= c.1).map(|c| (c.2,c.3)).or(owner);
         if let Some((actor, hand)) = held {
             let model = &shot.actors[actor].model;
             let start=overrides.len() as u32;
             if let Some(drawing)=&model.drawing {
-                for (j,p) in drawing.parts().iter().enumerate() {if p.touches(hand) {overrides.extend(&actor_ids[actor][j]);}}
+                for (j,p) in drawing.parts().iter().enumerate() {if p.touches(hand) && !p.style.grip {overrides.extend(&actor_ids[actor][j]);}}
             } else {
             for (j,p) in model.parts.iter().enumerate() {
                 let touches=match p {
@@ -880,6 +877,22 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
             }
             let count=overrides.len() as u32-start;
             for j in id..id+prop_count as u32 {parts[j as usize]=PartStyle{over_start:start,over_count:count,bias:1000.0,..parts[id as usize]};}
+            if owner == Some((actor, hand)) && let Some(drawing) = &model.drawing {
+                for (j, p) in drawing.parts().iter().enumerate() {
+                    if p.style.grip && p.touches(hand) {
+                        for gid in &actor_ids[actor][j] {
+                            let style = &mut parts[*gid as usize];
+                            let old = overrides[style.over_start as usize..(style.over_start + style.over_count) as usize].to_vec();
+                            let start = overrides.len() as u32;
+                            overrides.extend(old);
+                            overrides.extend(id..id + prop_count as u32);
+                            style.over_start = start;
+                            style.over_count = overrides.len() as u32 - start;
+                            style.bias = 1000.0;
+                        }
+                    }
+                }
+            }
         }
         for j in id+1..id+prop_count as u32 {parts[j as usize]=parts[id as usize];}
         let prop_start = b.out.len();
