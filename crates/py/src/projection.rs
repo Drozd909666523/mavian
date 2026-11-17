@@ -2,7 +2,7 @@
 use super::*;
 use crate::drawing::{PyContour, PyDrawing, Spec, SpecKind};
 use mavian_core::{m, v3};
-use mavian_rig::{Joint, PathCommand, Point2, Rig, VectorPath};
+use mavian_rig::{Joint, Paint, PathCommand, Point2, Rig, VectorPath};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn error(message: impl Into<String>) -> PyErr {
@@ -57,6 +57,55 @@ impl PyProjection {
     fn parts(&self) -> Vec<String> {
         self.parts.iter().map(|p| p.name.clone()).collect()
     }
+    #[staticmethod]
+    fn from_svg(py: Python<'_>, path: std::path::PathBuf) -> PyResult<Py<PyProjection>> {
+        Ok(svg_module(py)?.getattr("load")?.call1((path,))?.extract()?)
+    }
+    fn to_svg(&self, py: Python<'_>, path: std::path::PathBuf) -> PyResult<()> {
+        let parts = PyList::empty(py);
+        for part in &self.parts {
+            let SpecKind::Contour { joint, end, orient, path, .. } = &part.kind else { unreachable!() };
+            let data = PyDict::new(py);
+            let commands: Vec<_> = path
+                .commands()
+                .iter()
+                .map(|c| match c {
+                    PathCommand::Move(p) => ("M", vec![*p]),
+                    PathCommand::Line(p) => ("L", vec![*p]),
+                    PathCommand::Cubic(a, b, c) => ("C", vec![*a, *b, *c]),
+                    PathCommand::Close => ("Z", Vec::new()),
+                })
+                .collect();
+            let fill = part.style.fill.as_ref().map(|p| match p {
+                Paint::Paper => "paper".to_string(),
+                Paint::Ink => "ink".to_string(),
+                Paint::Color(c) => {
+                    format!("#{:02x}{:02x}{:02x}", (c[0] * 255.).round() as u8, (c[1] * 255.).round() as u8, (c[2] * 255.).round() as u8)
+                }
+            });
+            data.set_item("name", &part.name)?;
+            data.set_item("joint", joint)?;
+            data.set_item("end", end)?;
+            data.set_item("orient", orient)?;
+            data.set_item("commands", commands)?;
+            data.set_item("fill", fill)?;
+            data.set_item("line", part.style.line)?;
+            data.set_item("depth", part.style.depth)?;
+            data.set_item("frame", &part.style.frame)?;
+            data.set_item("root", &part.style.root)?;
+            data.set_item("clip", &part.style.clip)?;
+            data.set_item("covered-by", &part.style.covered_by)?;
+            data.set_item("view-joint", &part.view_joint)?;
+            parts.append(data)?;
+        }
+        svg_module(py)?.getattr("write")?.call1((path, &self.joints, parts, &self.over))?;
+        Ok(())
+    }
+}
+
+fn svg_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let source = CString::new(include_str!("svg_projection.py")).expect("embedded SVG loader contains no NUL");
+    PyModule::from_code(py, source.as_c_str(), c"mavian_svg_projection.py", c"mavian_svg_projection")
 }
 
 pub(super) fn angle(value: &Bound<'_, PyAny>) -> PyResult<i32> {

@@ -160,7 +160,7 @@ Select a variant with `-v`, or render every variant with `--all`:
 ./target/release/mavian render shots/projections.py --all
 ```
 
-[The character asset](assets/projection_character.py) defines full orthographic
+[The character asset](assets/projection_character.py) loads editable SVG
 drawings with named joint marks and body parts. It supplies front, right, back,
 left and four three-quarter pages; authors supply only 2D coordinates and paths.
 [The shot](shots/projections.py) demonstrates a full turn, waving/crouching,
@@ -238,9 +238,87 @@ details without manually timing their visibility. `shadow=0.0` is the new-model
 default; a supplied value sets its ground shadow radius in metres.
 
 This workflow compiles **labelled vector projections**. It does not segment a
-PNG, import arbitrary SVG documents, reconstruct a continuous body surface, or
+PNG, interpret arbitrary unlabelled SVG documents, reconstruct a continuous body surface, or
 infer hidden-side artwork. Intermediate views blend authored paths; pitch,
 extreme perspective and new silhouettes may need extra drawing controls.
+
+### Edit the projection artwork as SVG
+
+The example's artwork lives in eight SVG files, including
+[front](assets/projection_front.svg), [right](assets/projection_right.svg),
+[back](assets/projection_back.svg) and [left](assets/projection_left.svg).
+Open a file in a vector editor, edit its paths and retain the binding metadata.
+The Python asset contains the hierarchy, pose definitions and grip overlay;
+the SVG files are the source of the static contours, joint marks and view rules.
+The editor shows the overlapping source parts. The engine applies the masks,
+root joins and view rules when assembling the rendered character.
+
+```python
+from mavian import Projection
+
+front = Projection.from_svg("assets/projection_front.svg")
+front.to_svg("front.svg")  # Export a labelled, editable page.
+```
+
+`Projection.from_svg(path)` reads one page. Feed the loaded pages into either
+model constructor above. It also accepts ordinary SVG geometry in numeric user
+units: paths, circles, ellipses, rectangles without rounded corners, polygons,
+polylines and lines. Paths support absolute/relative `M L H V C S Q T A Z`,
+implicit repeated groups and compact arc flags. Quadratics and elliptical arcs
+become cubics; arcs use segments of at most 90 degrees and are approximations.
+Nested groups and matrix/translate/scale/rotate/skew transforms apply to both
+art and joint marks, following [SVG path](https://www.w3.org/TR/SVG11/paths.html)
+and [transform](https://www.w3.org/TR/SVG11/coords.html#TransformAttribute) conventions.
+
+The metadata contract is explicit:
+
+| Attribute | Meaning |
+| --- | --- |
+| `id`, `data-bind` on a shape | Stable part name and attachment joint |
+| `data-joint` on a circle | Joint mark name; `cx/cy` locate it, even in a hidden mark layer |
+| `data-end` | Second joint for a spanning contour |
+| `data-orient` | JSON pair of joints defining the point contour's up axis |
+| `data-frame`, `data-root`, `data-clip` | Shared frame, same-fill join and silhouette clip |
+| `data-covered-by` | JSON array of covering part names |
+| `data-view-joint` | Joint whose local viewing angle selects this part's view |
+| `data-depth` | Render-only depth offset in metres |
+| `data-clip-to-frame="false"` | Allow a shared-frame feature beyond its frame's silhouette |
+| `data-over` on the root | JSON array of directed `[above,below]` part-name pairs |
+
+For example, a binding and mark can be written as:
+
+```xml
+<path id="forearm_l" data-bind="elbow_l" data-end="hand_l"
+      fill="#577f86" d="M 200 400 L 240 400 L 240 650 L 200 650 Z"/>
+<circle data-joint="elbow_l" cx="220" cy="400" r="3"/>
+```
+
+The root requires a finite positive `viewBox`. `data-mavian-scale` sets metres
+per SVG user unit (default `0.001`), and `data-mavian-origin="x y"` marks world
+XY zero in page coordinates (default: viewBox bottom centre). The loader flips
+SVG's downward Y axis. Exported example pages explicitly use scale 1 and origin
+`0 0`, preserving their metre coordinates; changing the display viewBox alone
+does not move those marks. All sides must use consistent scale/origin/reference
+pose, as checked by the model compiler.
+
+Flat fills support `#RGB`, `#RRGGBB`, black, white and none, including inherited
+inline styles. Edit the ordinary SVG `fill` to change a colour. Optional
+`data-fill="paper"` or `"ink"` keeps a theme binding instead. Strokes use the
+scene's ink and round drawing style; individual SVG stroke colours/caps/joins
+are not reproduced. Width is converted to a line multiplier against the root's
+`data-mavian-line-width` (default `0.014` m); nonuniform transforms use the square
+root of the absolute determinant for this scalar width approximation. An
+explicit `data-line` supplies the multiplier for an enabled stroke. Exports include an original-width
+hint to preserve it exactly while unchanged; editing `stroke-width`, disabling
+stroke or rescaling exported geometry makes the visible SVG width authoritative.
+
+Keep hidden joints in a separate layer. Unbound visible geometry fails loading;
+tag non-art guides with `data-guide="true"`. A hidden part is omitted from that
+page. The importer rejects compound paths, CSS stylesheets, gradients, opacity,
+SVG masks/clips/filters, dashes, images, text and `use` instances; split subpaths
+into named parts and use Projection masks instead. Errors include the filename.
+This is a labelled character-art subset, not a general SVG renderer or automatic
+segmentation tool.
 
 ### Lower-level drawing controls
 
@@ -409,7 +487,7 @@ remain inside the shoe throughout its turn. Masked side panels on the trousers
 change with the view; these are authored vector fills, not mesh lighting.
 
 View drawings must be supplied by the author. The engine does not automatically
-choose expressions from actions, import SVG documents or raster cutouts,
+choose expressions from actions, import arbitrary SVG documents or raster cutouts,
 or supply a general graphic-constraint solver. Expressions and hand shapes
 are authored explicitly; `grip=True` gates visibility on actual ownership.
 Legacy `face` / `blink` settings affect the
