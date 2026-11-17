@@ -82,3 +82,19 @@ fn mirrored_angular_winding_is_rejected_instead_of_collapsing_between_keys() {
     p.style.view = Some(mavian_rig::DrawView { joint: 0, paths: BTreeMap::from([(90, mirrored)]), visible: None });
     assert!(Drawing::new(vec![p], Vec::new(), &rig()).unwrap_err().0.contains("winding"));
 }
+#[test]
+fn facial_landmarks_need_a_valid_point_frame_and_finite_offsets() {
+    let mut p = contour();
+    p.style.landmark = Some([0.0, 0.0, 0.15]);
+    assert!(Drawing::new(vec![p.clone()], Vec::new(), &rig()).unwrap_err().0.contains("landmarks"));
+    p.name = "child".into();
+    p.style.frame = Some("body".into());
+    assert!(Drawing::new(vec![contour(), p.clone()], Vec::new(), &rig()).unwrap_err().0.contains("point-anchored"));
+    let mut parent = contour();
+    if let DrawKind::Contour { end, .. } = &mut parent.kind {
+        *end = None;
+    }
+    assert!(Drawing::new(vec![parent.clone(), p.clone()], Vec::new(), &rig()).is_ok());
+    p.style.landmark = Some([0.0, f64::NAN, 0.0]);
+    assert!(Drawing::new(vec![parent, p], Vec::new(), &rig()).is_err());
+}

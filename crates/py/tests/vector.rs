@@ -222,3 +222,39 @@ fn profile_mouth_preserves_left_to_right_correspondence_between_views() {
         assert!(width / height > 3.0, "mouth became a vertical slit at {angle}: {width}/{height}");
     }
 }
+#[test]
+fn nose_stays_on_the_face_at_three_quarters_and_enters_the_profile_silhouette() {
+    let shot = shots().into_iter().find(|(n, _)| n.ends_with("turn")).unwrap().1;
+    let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
+    let id = |name: &str| drawing.part(name).unwrap() as u32 + 1;
+    let tl = shot.timeline();
+    for n in [0, 24, 48, 96, 144, 168] {
+        let f = shot.frame(&tl, n);
+        let mesh = mavian_frame::build(&shot, &f);
+        let head = screen_triangles(&shot, &f, &mesh, id("head"));
+        let nose = screen_triangles(&shot, &f, &mesh, id("nose"));
+        if n == 96 {
+            assert!(nose.is_empty());
+            continue;
+        }
+        assert!(!nose.is_empty());
+        if n == 0 || n == 24 || n == 168 {
+            for p in nose.iter().flatten() {
+                assert!(head.iter().any(|t| inside_triangle(*p, t, -0.02)), "nose inflated the head edge at frame {n}: {p:?}");
+            }
+        } else {
+            let bound = |ts: &Vec<[(f64, f64); 3]>, right: bool| {
+                ts.iter().flatten().map(|p| p.0).fold(if right { f64::NEG_INFINITY } else { f64::INFINITY }, if right { f64::max } else { f64::min })
+            };
+            let right = n == 48;
+            let sign = if right { 1.0 } else { -1.0 };
+            assert!((bound(&nose, right) - bound(&head, right)) * sign > 2.0, "no profile nose at {n}");
+            let near = if right { "eye_l" } else { "eye_r" };
+            let far = if right { "eye_r" } else { "eye_l" };
+            assert!(!screen_triangles(&shot, &f, &mesh, id(near)).is_empty(), "near eye vanished at {n}");
+            assert!(screen_triangles(&shot, &f, &mesh, id(far)).is_empty());
+            let eye = screen_triangles(&shot, &f, &mesh, id(near));
+            assert!((bound(&nose, right) - bound(&eye, right)) * sign > 2.0, "nose is behind the eye at {n}");
+        }
+    }
+}

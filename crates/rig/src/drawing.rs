@@ -159,6 +159,8 @@ impl DrawView {
 pub struct DrawStyle {
     pub view: Option<DrawView>,
     pub frame: Option<String>,
+    /// Project an XY facial landmark with a forward offset in the parent frame.
+    pub landmark: Option<[f64; 3]>,
     pub clip: Option<String>,
     pub covered_by: Vec<String>,
     /// Seamless attachment near the first ribbon joint.
@@ -178,6 +180,7 @@ impl Default for DrawStyle {
             depth: 0.0,
             view: None,
             frame: None,
+            landmark: None,
             clip: None,
             covered_by: Vec::new(),
             root: None,
@@ -316,6 +319,15 @@ impl Drawing {
                     return Err(ModelError("drawing masks/frames require a distinct filled part".into()));
                 }
             }
+            if let Some(point) = p.style.landmark {
+                if p.style.frame.is_none() || point.iter().any(|v| !v.is_finite() || v.abs() > 10.0) {
+                    return Err(ModelError("landmarks require a contour frame and finite coordinates within +/-10 metres".into()));
+                }
+                let parent = &self.parts[self.part(p.style.frame.as_ref().unwrap()).unwrap()];
+                if !matches!(parent.kind, DrawKind::Contour { end: None, .. }) {
+                    return Err(ModelError("landmarks require a point-anchored contour frame".into()));
+                }
+            }
             if let Some(name) = &p.style.frame {
                 let parent = &self.parts[self.part(name).unwrap()];
                 if !matches!(parent.kind, DrawKind::Contour { .. }) || !matches!(p.kind, DrawKind::Contour { .. }) || parent.style.frame.is_some() {
@@ -347,12 +359,8 @@ impl Drawing {
                 }
             }
             if let Some(root) = &p.style.root {
-                let parent = self.part(root).ok_or_else(|| ModelError("unknown ribbon root".into()))?;
-                if root == &p.name
-                    || !matches!(p.kind, DrawKind::Ribbon { .. })
-                    || p.style.fill.is_none()
-                    || p.style.fill != self.parts[parent].style.fill
-                {
+                let parent = self.part(root).ok_or_else(|| ModelError("unknown drawing root".into()))?;
+                if root == &p.name || p.style.fill.is_none() || p.style.fill != self.parts[parent].style.fill {
                     return Err(ModelError("seamless roots require distinct parts with the same opaque fill".into()));
                 }
             }

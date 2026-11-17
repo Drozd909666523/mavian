@@ -184,11 +184,26 @@ fn join_contours(
     };
     let mut joins = Vec::new();
     for (i, p) in drawing.parts().iter().enumerate() {
-        if let Some(root) = &p.style.root
-            && let DrawKind::Ribbon { joints, widths } = &p.kind
-            && let Some(center) = b.cam.project(fig.joints[joints[0]])
-        {
-            joins.push((ids[i][0], ids[drawing.part(root).unwrap()][0], (center.x, center.y), center.scale * actor.scale * widths[0] * 2.8));
+        if let Some(root) = &p.style.root {
+            let target = ids[drawing.part(root).unwrap()][0];
+            match &p.kind {
+                DrawKind::Ribbon { joints, widths } => {
+                    if let Some(center) = b.cam.project(fig.joints[joints[0]]) {
+                        joins.push((ids[i][0], target, (center.x, center.y), center.scale * actor.scale * widths[0] * 2.8));
+                    }
+                }
+                DrawKind::Contour { .. } => {
+                    if let Some(ts) = triangles.get(&ids[i][0]) {
+                        let points: Vec<_> = ts.iter().flatten().copied().collect();
+                        let lo = (points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min), points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min));
+                        let hi = (
+                            points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max),
+                            points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max),
+                        );
+                        joins.push((ids[i][0], target, ((lo.0 + hi.0) * 0.5, (lo.1 + hi.1) * 0.5), length(sub(hi, lo)) * 0.8));
+                    }
+                }
+            }
         }
     }
     let curves = b.curves.split_off(first_curve);
@@ -296,7 +311,10 @@ pub(super) fn actor(
             DrawKind::Contour { .. } => {
                 let frame = part.style.frame.as_deref().map(|n| &drawing.parts()[drawing.part(n).unwrap()]).unwrap_or(part);
                 let DrawKind::Contour { joint, end, orient, .. } = &frame.kind else { unreachable!("validated contour frame") };
-                let Some(origin) = f.cam.project(fig.joints[*joint]) else { continue };
+                let anchor = part.style.landmark.map_or(fig.joints[*joint], |p| {
+                    fig.joints[*joint] + fig.deformation * fig.rots[*joint] * (Vec3 { x: p[0], y: p[1], z: p[2] } * actor.scale)
+                });
+                let Some(origin) = f.cam.project(anchor) else { continue };
                 let destination = match end {
                     Some(j) => {
                         let Some(p) = f.cam.project(fig.joints[*j]) else { continue };

@@ -257,6 +257,22 @@ while retaining their own authored view paths and depth offsets. Frames currentl
 support one direct contour parent. `clip="part"` can also explicitly clip a
 contour to another filled part.
 
+Facial contours can use `at=(x,y), forward=distance` in a point-anchored
+shared frame. The XY landmark and forward offset (metres at actor scale 1) are
+transformed by the head's orientation/deformation and projected by the camera.
+The vector glyph is then drawn around that projected point, without rotating a
+flat glyph plane edge-on. This separates feature position from feature shape.
+The example uses one head coordinate system for eye, mouth and nose landmarks.
+
+`clip_to_frame=False` lets an attached feature extend past the parent silhouette.
+The nose example uses this with `root="head"`: same-color contour roots join
+their visible outlines to the head near the feature's projected bounding box.
+The cranium remains round in three-quarter views; a separately projected nose
+patch reaches its outline only near profile. An interior nose mark supplies the
+front drawing. Facial forward offsets are explicit artistic support data, not
+an inferred face surface or an authored 3D mesh. Contour roots retain the same
+opaque-fill requirement as ribbon roots.
+
 `covered_by=["body"]` removes a subject's fill and outline wherever the named
 part covers it in the image, independently of spatial depth. It is available on
 contours and ribbons. The example uses it for the neck and top of the trousers,
