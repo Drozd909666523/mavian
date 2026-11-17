@@ -206,6 +206,7 @@ struct Plan {
 /// A character in a shot: a model and what it does over time.
 pub struct Actor {
     pub model: Arc<Model>,
+    pub art: crate::Art,
     pub poses: Poses,
     /// where it stands: (x, z); a track only if the poses have no planting
     pub path: Track<(f64, f64)>,
@@ -261,6 +262,7 @@ impl Actor {
     pub fn new(model: Arc<Model>) -> Actor {
         Actor {
             model,
+            art: crate::Art::default(),
             poses: Poses::Rest,
             path: Track::Const((0.0, 0.0)),
             facing: Track::Const(0.0),
@@ -379,6 +381,7 @@ impl Actor {
     /// Check the description: the model has all poses, planting does not conflict with the path.
     pub fn validate(&self) -> Result<(), ModelError> {
         self.model.validate()?;
+        self.art.validate(self.model.drawing.as_deref())?;
         if !self.body_reach.is_finite() || !(0.0..=60.0).contains(&self.body_reach) {
             return Err(ModelError("body_reach must be finite and in [0, 60] degrees".into()));
         }

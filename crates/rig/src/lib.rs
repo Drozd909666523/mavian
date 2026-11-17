@@ -10,3 +10,6 @@ mod rig;
 
 pub use model::{Face, Model, ModelError, Part};
 pub use rig::{Angles, Figure, Foot, Joint, Pose, PoseBuilder, Rig, RigError, Side};
+
+mod drawing;
+pub use drawing::{Point2,PathCommand,VectorPath,Paint,DrawStyle,DrawKind,DrawPart,Drawing};

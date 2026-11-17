@@ -99,17 +99,18 @@ pub struct PyJoint {
 #[pymethods]
 impl PyJoint {
     #[new]
-    #[pyo3(signature=(name, parent=None, *, offset=(0.0,0.0,0.0), rotation=(0.0,0.0,0.0), scale=(1.0,1.0,1.0), pitch_sign=1.0, side=0.0))]
+    #[pyo3(signature=(name, parent=None, *, offset=None, rotation=(0.0,0.0,0.0), scale=(1.0,1.0,1.0), pitch_sign=1.0, side=0.0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         name: &str,
         parent: Option<&str>,
-        offset: (f64, f64, f64),
+        offset: Option<&Bound<'_,PyAny>>,
         rotation: (f64, f64, f64),
         scale: (f64, f64, f64),
         pitch_sign: f64,
         side: f64,
     ) -> PyResult<Self> {
+        let offset=offset.map(|p|p.extract::<(f64,f64)>().map(|(x,y)|(x,y,0.0)).or_else(|_|p.extract::<(f64,f64,f64)>())).transpose()?.unwrap_or((0.0,0.0,0.0));
         let t = transform(offset, rotation, scale)?;
         if name.is_empty() || !pitch_sign.is_finite() || !side.is_finite() {
             return Err(PyValueError::new_err("joint needs a name and finite axis signs"));
@@ -163,11 +164,17 @@ impl PyMeshPart {
     }
 }
 
-pub fn model(py: Python<'_>, name: &str, joints: Vec<Py<PyJoint>>, parts: Vec<Py<PyMeshPart>>, root: Option<&str>) -> PyResult<PyModel> {
-    if joints.is_empty() || parts.is_empty() {
-        return Err(PyValueError::new_err("a model needs joints and mesh parts"));
+#[allow(clippy::too_many_arguments)]
+pub fn model(py: Python<'_>, name: &str, joints: Vec<Py<PyJoint>>, parts: Vec<Py<PyMeshPart>>, root: Option<&str>,drawing:Option<&Bound<'_,PyDrawing>>,feet:Vec<(String,String,String,f64)>) -> PyResult<PyModel> {
+    if joints.is_empty() || (parts.is_empty() && drawing.is_none()) {
+        return Err(PyValueError::new_err("a model needs joints and either mesh parts or a vector drawing"));
     }
-    let rig = Rig::new(joints.iter().map(|j| j.bind(py).get().joint.clone()).collect(), &[]).map_err(|e| PyValueError::new_err(e.0))?;
+    let feet=feet.iter().map(|(s,a,b,length)|{
+        let side=match s.as_str(){"l"=>Side::L,"r"=>Side::R,_=>return Err(PyValueError::new_err("foot side must be 'l' or 'r'"))};
+        if !length.is_finite() || *length<=0.0{return Err(PyValueError::new_err("foot length must be positive and finite"));}
+        Ok((side,a.as_str(),b.as_str(),*length))
+    }).collect::<PyResult<Vec<_>>>()?;
+    let rig = Rig::new(joints.iter().map(|j| j.bind(py).get().joint.clone()).collect(), &feet).map_err(|e| PyValueError::new_err(e.0))?;
     let rest = rig.pose().build().map_err(|e| PyValueError::new_err(e.0))?;
     let (points, rotations) = rig.fk(&rest, 0.0, 1.0);
     let parts = parts
@@ -200,6 +207,7 @@ pub fn model(py: Python<'_>, name: &str, joints: Vec<Py<PyJoint>>, parts: Vec<Py
     let mut m = Model::new(name, rig, parts);
     m.root = root;
     m.add_pose("rest", rest).map_err(|e| PyValueError::new_err(e.0))?;
+    m.drawing=drawing.map(|d|d.get().resolve(&m.rig)).transpose()?;
     m.validate().map_err(|e| PyValueError::new_err(e.0))?;
     Ok(PyModel { model: Arc::new(m) })
 }

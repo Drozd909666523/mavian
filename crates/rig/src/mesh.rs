@@ -79,6 +79,7 @@ impl Model {
             return Err(ModelError("model needs a valid root joint".into()));
         }
         self.pose(&self.rest)?;
+        if let Some(drawing)=&self.drawing {drawing.validate(&self.rig)?;}
         let mut names = std::collections::BTreeSet::new();
         for part in &self.parts {
             if !names.insert(part.name(&self.rig)) {

@@ -74,7 +74,7 @@ pub struct PartStyle {
     /// the part it grows from (0 — none): seams are hidden only between a
     /// part and its parent, or two parts growing from one parent
     pub parent: u32,
-    /// Reserved GPU layout padding.
+    /// First slot selects strict projected-contour visibility; remaining slots reserved.
     pub _pad: [u32; 3],
     /// a stick's other end (xyz; with `root` it gives the stick's direction);
     /// its halo fades towards it within w, as in the MVP (0 — a free end):
@@ -572,14 +572,16 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
         .map(|actor| {
             let first = next_id;
             let mut ids = Vec::new();
-            for part in &actor.model.parts {
+            if let Some(drawing)=&actor.model.drawing {
+                for _ in drawing.parts() {ids.push(vec![next_id]);next_id+=1;}
+            } else {for part in &actor.model.parts {
                 let n = match part {
                     Part::Limb { chain, .. } => 2 * chain.len() - 1,
                     _ => 1,
                 };
                 ids.push((next_id..next_id + n as u32).collect());
                 next_id += n as u32;
-            }
+            }}
             next_id = first + (next_id - first + 1).max(PARTS_PER_ACTOR);
             ids
         })
@@ -616,6 +618,10 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
         });
         let sref = cam.project(root).or_else(|| head.and_then(|h| cam.project(fig.joints[h]))).map_or(SCALE0, |r| r.scale);
         let base = |w: f64| (st.line * w * sc * m::pow(sref, st.zoom) * m::pow(SCALE0, 1.0 - st.zoom)) as f32;
+        if model.drawing.is_some() {
+            vector::actor(&mut b,shot,f,i,&actor_ids[i],&mut parts,&mut overrides,&mut top);
+            continue;
+        }
         // world radius of a stick at a point, so its screen width follows `line_px`
         let stick_r = |p: Vec3, w: f64, gamma: f64| -> f64 {
             match cam.project(p) {
@@ -859,6 +865,9 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
         if let Some((actor, hand)) = held {
             let model = &shot.actors[actor].model;
             let start=overrides.len() as u32;
+            if let Some(drawing)=&model.drawing {
+                for (j,p) in drawing.parts().iter().enumerate() {if p.touches(hand) {overrides.extend(&actor_ids[actor][j]);}}
+            } else {
             for (j,p) in model.parts.iter().enumerate() {
                 let touches=match p {
                     Part::Stick{b,..}=>*b==hand || model.parts.iter().any(|q|matches!(q,Part::Stick{a,b:end,..} if *end==hand && a==b)),
@@ -866,6 +875,7 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
                     Part::Limb{chain,..}=>chain.contains(&hand),_=>false,
                 };
                 if touches {overrides.extend(&actor_ids[actor][j]);}
+            }
             }
             let count=overrides.len() as u32-start;
             for j in id..id+prop_count as u32 {parts[j as usize]=PartStyle{over_start:start,over_count:count,bias:1000.0,..parts[id as usize]};}
@@ -1146,3 +1156,6 @@ impl Curve {
         }
     }
 }
+
+#[path = "vector.rs"]
+mod vector;

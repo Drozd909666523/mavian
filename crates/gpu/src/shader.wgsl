@@ -616,7 +616,7 @@ fn occludes(b: u32, db: f32, own: u32, z: f32) -> bool {
     if (b == 0u || b == own) {
         return false;
     }
-    let tol = cam.c.w + 0.004 * z;
+    let tol = select(cam.c.w + 0.004 * z, max(0.0001, 0.00002*z), parts[own].pad1==1u);
     if (over(own, b)) {
         return db < z - parts[own].bias - tol;
     }

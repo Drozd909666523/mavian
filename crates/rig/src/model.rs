@@ -225,6 +225,8 @@ pub struct Model {
     pub name: String,
     pub rig: Arc<Rig>,
     pub parts: Vec<Part>,
+    /// Optional projected appearance; native parts then serve as interaction proxies.
+    pub drawing: Option<Arc<crate::Drawing>>,
     poses: Vec<(String, Pose)>,
     pose_index: HashMap<String, usize>,
     /// default pose
@@ -246,6 +248,7 @@ impl Model {
             name: name.into(),
             rig: Arc::new(rig),
             parts,
+            drawing: None,
             poses: Vec::new(),
             pose_index: HashMap::new(),
             rest: String::new(),

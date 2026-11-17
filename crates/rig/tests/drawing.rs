@@ -1,0 +1,62 @@
+use mavian_rig::{DrawKind, DrawPart, DrawStyle, Drawing, Joint, PathCommand as C, Rig, VectorPath};
+use std::collections::BTreeMap;
+fn rig() -> Rig {
+    Rig::new(vec![Joint::root("root"), Joint::new("tip", "root", (0.0, 1.0, 0.0))], &[]).unwrap()
+}
+fn triangle() -> VectorPath {
+    VectorPath::new(vec![C::Move((0.0, 0.0)), C::Line((1.0, 0.0)), C::Line((0.0, 1.0)), C::Close]).unwrap()
+}
+fn contour() -> DrawPart {
+    DrawPart {
+        name: "body".into(),
+        kind: DrawKind::Contour { joint: 0, end: Some(1), orient: None, path: triangle(), morphs: BTreeMap::new(), variants: BTreeMap::new() },
+        style: DrawStyle::default(),
+    }
+}
+#[test]
+fn adaptive_curves_preserve_endpoints_and_collinear_overshoot() {
+    let p = VectorPath::new(vec![C::Move((0.0, 0.0)), C::Cubic((2.0, 0.0), (-1.0, 0.0), (1.0, 0.0))]).unwrap();
+    let points = p.flatten(0.001);
+    assert!(points.len() > 4);
+    assert_eq!(points[0], (0.0, 0.0));
+    assert_eq!(points.last(), Some(&(1.0, 0.0)));
+    let looped = VectorPath::new(vec![C::Move((0.0, 0.0)), C::Cubic((1.0, 1.0), (-1.0, 1.0), (0.0, 0.0)), C::Close]).unwrap();
+    assert!(looped.flatten(0.001).iter().any(|p| p.1 > 0.7));
+}
+#[test]
+fn morphs_move_control_points_and_discrete_replacements_allow_new_topology() {
+    let mut part = contour();
+    let target = VectorPath::new(vec![C::Move((0.0, 0.0)), C::Line((2.0, 0.0)), C::Line((0.0, 1.0)), C::Close]).unwrap();
+    if let DrawKind::Contour { morphs, .. } = &mut part.kind {
+        morphs.insert("wide".into(), target);
+    }
+    let forms = BTreeMap::from([("wide".into(), 0.25)]);
+    let p = part.path(&forms, None).unwrap();
+    assert_eq!(p.commands()[0], C::Move((0.0, 0.0)));
+    assert_eq!(p.commands()[1], C::Line((1.25, 0.0)));
+    let replacement =
+        VectorPath::new(vec![C::Move((0.0, 0.0)), C::Cubic((0.0, 1.0), (1.0, 1.0), (1.0, 0.0)), C::Line((0.0, 0.0)), C::Close]).unwrap();
+    if let DrawKind::Contour { variants, .. } = &mut part.kind {
+        variants.insert("curved".into(), replacement);
+    }
+    assert!(Drawing::new(vec![part.clone()], Vec::new(), &rig()).is_err());
+    if let DrawKind::Contour { morphs, .. } = &mut part.kind {
+        morphs.clear();
+    }
+    let drawing = Drawing::new(vec![part.clone()], Vec::new(), &rig()).unwrap();
+    assert_ne!(part.path(&BTreeMap::new(), None), part.path(&BTreeMap::new(), Some("curved")));
+    assert_eq!(drawing.parts().len(), 1);
+}
+#[test]
+fn invalid_paths_bindings_and_overlap_rules_fail_before_rendering() {
+    assert!(VectorPath::new(vec![C::Line((0.0, 0.0)), C::Line((1.0, 0.0))]).is_err());
+    assert!(VectorPath::new(vec![C::Move((f64::NAN, 0.0)), C::Line((1.0, 0.0))]).is_err());
+    let mut part = contour();
+    if let DrawKind::Contour { joint, .. } = &mut part.kind {
+        *joint = 99;
+    }
+    assert!(Drawing::new(vec![part], Vec::new(), &rig()).is_err());
+    assert!(Drawing::new(vec![contour()], vec![("body".into(), "missing".into())], &rig()).is_err());
+    let part = DrawPart { name: "arm".into(), kind: DrawKind::Ribbon { joints: vec![0, 1], widths: vec![0.1, -0.1] }, style: DrawStyle::default() };
+    assert!(Drawing::new(vec![part], Vec::new(), &rig()).is_err());
+}

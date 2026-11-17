@@ -8,6 +8,8 @@
 //! The module is embedded in the `mavian` binary: `mavian render shots/x.py`.
 
 mod assets;
+mod drawing;
+use drawing::{PyVectorPath,PyContour,PyRibbon,PyDrawing};
 use assets::{PyJoint,PyMesh,PyMaterial,PyMeshPart};
 use mavian_core::{ClockKind, Ease, Keys, Track, Vec3};
 use mavian_models::stickman::stickman;
@@ -347,10 +349,16 @@ fn angles_of(v: &Bound<'_, PyAny>) -> PyResult<Vec3> {
 #[pymethods]
 impl PyModel {
     #[new]
-    #[pyo3(signature=(name, joints, parts, *, root=None))]
-    fn new(py:Python<'_>,name:&str,joints:Vec<Py<PyJoint>>,parts:Vec<Py<PyMeshPart>>,root:Option<&str>)->PyResult<Self> {
-        assets::model(py,name,joints,parts,root)
+    #[pyo3(signature=(name, joints, parts=None, *, root=None, drawing=None, feet=None))]
+    fn new(py:Python<'_>,name:&str,joints:Vec<Py<PyJoint>>,parts:Option<Vec<Py<PyMeshPart>>>,root:Option<&str>,drawing:Option<&Bound<'_,PyDrawing>>,feet:Option<Vec<(String,String,String,f64)>>)->PyResult<Self> {
+        assets::model(py,name,joints,parts.unwrap_or_default(),root,drawing,feet.unwrap_or_default())
     }
+    fn with_drawing(&self,drawing:&Bound<'_,PyDrawing>)->PyResult<Self> {
+        let mut model=(*self.model).clone();model.drawing=Some(drawing.get().resolve(&model.rig)?);
+        model.validate().map_err(|e|PyValueError::new_err(e.0))?;Ok(Self{model:Arc::new(model)})
+    }
+    #[getter]
+    fn drawing_parts(&self)->Vec<String> {self.model.drawing.as_ref().map_or_else(Vec::new,|d|d.parts().iter().map(|p|p.name.clone()).collect())}
     #[getter]
     fn joints(&self)->Vec<String> {self.model.rig.joints().iter().map(|j|j.name.clone()).collect()}
     #[getter]
@@ -414,6 +422,7 @@ impl PyModel {
 pub struct PyActor {
     model: Arc<Model>,
     poses: Poses,
+    art: mavian_scene::Art,
     path: Track<(f64, f64)>,
     facing: Track<f64>,
     squash: f64,
@@ -443,6 +452,7 @@ impl PyActor {
             .perspective(self.perspective)
             .trails(self.trails);
         a.color = self.color.clone();
+        a.art = self.art.clone();
         a.body_reach = self.body_reach;
         a.pose_lock = self.pose_lock;
         a
@@ -471,7 +481,7 @@ impl PyActor {
 #[pymethods]
 impl PyActor {
     #[new]
-    #[pyo3(signature = (model, poses = None, path = None, facing = None, squash = 0.0, blink = None, face = true, face_trust = 0.0, scale = 1.0, color = None, perspective = 1.0, trails = 0.0, body_reach = 0.0, pose_lock = false))]
+    #[pyo3(signature = (model, poses = None, path = None, facing = None, squash = 0.0, blink = None, face = true, face_trust = 0.0, scale = 1.0, color = None, perspective = 1.0, trails = 0.0, body_reach = 0.0, pose_lock = false, forms = None, drawings = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         model: &Bound<'_, PyModel>,
@@ -488,6 +498,8 @@ impl PyActor {
         trails: f64,
         body_reach: f64,
         pose_lock: bool,
+        forms: Option<&Bound<'_,PyDict>>,
+        drawings: Option<&Bound<'_,PyDict>>,
     ) -> PyResult<Self> {
         if perspective <= 0.0 || trails < 0.0 {
             return Err(PyValueError::new_err("perspective must be positive and trails not negative"));
@@ -505,6 +517,7 @@ impl PyActor {
         let actor = PyActor {
             model: Arc::clone(&model.get().model),
             poses,
+            art: drawing::art(forms,drawings)?,
             path: path.map(track_xz).transpose()?.unwrap_or(Track::Const((0.0, 0.0))),
             facing: facing.map(track_f64).transpose()?.unwrap_or(Track::Const(0.0)),
             squash,
@@ -898,7 +911,7 @@ impl PyProp {
         prop.shadow = shadow;
         prop.boil = boil;
         prop.visual=visual.map(|m|Arc::clone(&m.get().model));
-        if prop.visual.as_ref().is_some_and(|m|m.parts.iter().any(|p|!matches!(p,mavian_rig::Part::Mesh{..}))) {return Err(PyValueError::new_err("Prop visual requires a mesh model"));}
+        if prop.visual.as_ref().is_some_and(|m|m.drawing.is_some() || m.parts.is_empty() || m.parts.iter().any(|p|!matches!(p,mavian_rig::Part::Mesh{..}))) {return Err(PyValueError::new_err("Prop visual requires a mesh model"));}
         Ok(PyProp { prop })
     }
 
@@ -1451,6 +1464,10 @@ fn mavian(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyKeys>()?;
     m.add_class::<PyPoseKey>()?;
     m.add_class::<PyModel>()?;
+    m.add_class::<PyVectorPath>()?;
+    m.add_class::<PyContour>()?;
+    m.add_class::<PyRibbon>()?;
+    m.add_class::<PyDrawing>()?;
     m.add_class::<PyMesh>()?;
     m.add_class::<PyMaterial>()?;
     m.add_class::<PyJoint>()?;

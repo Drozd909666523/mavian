@@ -20,7 +20,7 @@ use mavian_frame::{
 use mavian_scene::{FrameState, Shot};
 
 /// Version of the CPU drawing: bump with the GPU's on any edit that changes the picture.
-pub const VERSION: &str = "cpu-10";
+pub const VERSION: &str = "cpu-12";
 
 mod vector;
 
@@ -468,7 +468,7 @@ impl Ctx<'_> {
         if b == 0 || b == own {
             return false;
         }
-        let tol = self.cam.c[3] + 0.004 * z;
+        let tol = if self.parts[own as usize]._pad[0]==1 {0.0001f32.max(0.00002*z)}else{self.cam.c[3] + 0.004 * z};
         if self.over(own, b) {
             return db < z - self.parts[own as usize].bias - tol;
         }

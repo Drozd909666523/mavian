@@ -10,3 +10,5 @@ mavian-core.workspace = true
 mavian-rig.workspace = true
 mavian-scene.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
+
+lyon_tessellation = "=1.0.23"

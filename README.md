@@ -17,6 +17,9 @@ hand-drawn line variation and stylized effects.
 
 - **Rigged characters:** built-in stick figure, mannequin and fighter models;
   reusable poses, pose tracks, walking, jumps and foot planting.
+- **Vector characters:** projected 2D contours and joint-following ribbons,
+  continuous shape controls and explicit replacement drawings; no authored
+  3D surface or skin weights are required.
 - **Custom assets:** code-authored triangle meshes and glTF/GLB geometry,
   node hierarchies, rigid attachments, flat materials and four-weight skinning.
 - **Object interactions:** grabbing, carrying, placing and pushing props;
@@ -130,6 +133,7 @@ output frames; `draw_on=1` updates it every frame.
 
 | Shot | What it demonstrates |
 | --- | --- |
+| [vector.py](shots/vector.py) | Vector character, cup contact, shape keys, replacement hands and an XY-only rig |
 | [assets.py](shots/assets.py) | Code-authored and GLB-imported mechanical birds, weighted tail deformation and a detailed visual prop |
 | [three_cams.py](shots/three_cams.py) | Walking, camera cuts, fisheye and a jump past the camera |
 | [jump.py](shots/jump.py) | Jump planning, flight, landing and pose variants |
@@ -147,6 +151,97 @@ Select a variant with `-v`, or render every variant with `--all`:
 ./target/release/mavian render shots/interact.py -v wide
 ./target/release/mavian render shots/contacts.py --all --contacts
 ```
+
+## Draw a vector character
+
+```sh
+./target/release/mavian render shots/vector.py --all
+```
+
+The main scene and `profile` variant grab and place a cup. `poses` demonstrates
+bending, waving and shape controls on held drawings; `flat` is a separate
+character authored entirely with XY joint offsets and vector paths.
+
+Attach a drawing to an existing motion/contact rig:
+
+```python
+from mavian import MANNEQUIN, Actor, Contour, Drawing, Path, Ribbon, keys
+
+head = Path.ellipse(0.18, 0.21)
+wide_head = Path.ellipse(0.23, 0.21)
+fist = Path.polygon([(-0.05, -0.04), (0.05, -0.04), (0.05, 0.04), (-0.05, 0.04)])
+appearance = Drawing([
+    Ribbon("arm", ["arm_r", "elbow_r", "hand_r"], [0.05, 0.045, 0.035], fill="#e4b18b"),
+    Contour("hand", "hand_r", Path.ellipse(0.045, 0.05), fill="#e4b18b", variants={"fist": fist}),
+    Contour("head", "head", head, fill="#e4b18b", morphs={"wide": wide_head}),
+], over=[("hand", "arm")])
+model = MANNEQUIN.with_drawing(appearance)
+hero = Actor(model, forms={"wide": keys({0.0: 0.0, 1.0: 1.0, 2.0: 0.0})},
+             drawings={"hand": keys({1.0: "fist", 2.0: "default"})})
+```
+
+This short example draws only those three parts. The complete example includes
+a body, legs, shoes, hair, eyes and a morphing mouth. `with_drawing` hides the
+native rendered parts while preserving the model's rig, poses, feet and
+interaction proxies. Drawing changes do not modify joint targets or action
+decisions. Choose proxies that fit the intended character dimensions; changing
+a silhouette does not automatically resize its collision volumes.
+
+To define a separate rig without native geometry, use
+`Model(name, joints=[...], drawing=appearance)`; `Joint(offset=(x, y))` supplies
+zero Z. Optional `feet=[("l", "heel", "toe", length), ...]` provides foot-plant
+metadata. Such a model has no body/arm collision volumes unless supplied through
+its native parts; for humanoid interactions the stock rig/proxy route is the
+current convenient starting point. `model.parts` lists native parts;
+`model.drawing_parts` lists the visible vector parts.
+
+`Path()` is immutable: `move_to(x,y)`, `line_to(x,y)`,
+`cubic_to(cx1,cy1,cx2,cy2,x,y)` and `close()` return new paths. Helpers include
+`Path.ellipse(rx, ry, center=(x,y))` and `Path.polygon(points)`. The current API
+supports one contour per path. Concave and self-intersecting fills use a nonzero
+winding rule through [Lyon tessellation](https://docs.rs/lyon_tessellation/1.0.23/lyon_tessellation/struct.FillTessellator.html).
+The GPU receives transient fill triangles; authors do not construct a 3D mesh.
+
+A `Contour(name, joint, path, ...)` uses local X right and Y up in the image,
+with dimensions in metres at actor scale 1. Optional `orient=(joint_a,joint_b)`
+aligns its up direction to their projected axis. With `end=joint_b`, Y instead
+measures a fraction of the projected joint-to-end span; X retains its metre
+width. This lets a shirt follow the torso while keeping its drawn silhouette.
+A `Ribbon` takes joint names and one **half-width** in metres per joint. Its
+projected tapered segments and round joints are united before outlining, so
+segment triangulation does not add internal lines.
+
+`fill` accepts `"paper"`, `"ink"`, `"#RRGGBB"` or `None`; a contour with no fill
+can be an open stroked path. `line=0.6` multiplies the scene's line width;
+`line=0` disables its outline. `depth=0.0` is a render-only offset towards the
+camera in metres at actor scale 1; it changes occlusion without moving projected
+anchors. `Drawing(over=[(part, below), ...])` uses the existing renderer's local
+overlap rules with a 5 cm bias at scale 1. These are bounded depth preferences,
+not an unrestricted painter-order override or a general layer graph.
+
+`morphs={channel: target_path}` adds weighted control-point deltas to the base
+path. `Actor(forms={channel: number_or_keys})` supplies finite weights in [0,1].
+Commands must correspond between base and target. Multiple channels add their
+deltas; authors remain responsible for the resulting design. Replacement paths
+in `variants` may have different topology on a contour without morphs. On a
+morphed contour, every replacement must retain compatible commands.
+
+`Actor(drawings={part: keys({time: state})})` switches discretely at each key,
+regardless of its easing. Before the first key the default path remains active;
+`"default"` restores it. Shape controls and replacements use world time sampled
+at the character's held drawing time, so twos and isolated/reverse frame
+sampling stay repeatable. Unknown anchors, controls/states, invalid widths,
+nonfinite data and incompatible morphs are rejected during authoring.
+
+This stage uses camera-facing drawings. It does not infer profile/back designs,
+automatically choose expressions from actions, import SVG documents or raster
+cutouts, or supply a general graphic-constraint solver. Expressions and hand
+states are authored explicitly. Legacy `face` / `blink` settings affect the
+native face; vector facial features use drawing controls. Parts whose required
+anchors are behind the camera are omitted. Mesh-only prop visuals remain a
+separate feature; vector prop appearances are not implemented. Vector sketches
+use the existing depth-tested line exporter and currently omit the legacy
+sketch grid/shadow blobs, while raster output retains ground and shadows.
 
 ## Create and import complex models
 

@@ -14,7 +14,7 @@ use std::fmt::Write;
 
 /// Drawing version: bump on any edit that changes the picture, otherwise
 /// the cache will serve old frames.
-pub const VERSION: &str = "preview-10";
+pub const VERSION: &str = "preview-11";
 
 /// bone subdivision step, world units
 const STEP: f64 = 0.05;
@@ -324,7 +324,7 @@ pub fn overlay_with_fires(shot: &Shot, f: &FrameState, fires: &str) -> Option<St
 fn uses_shared_vector(shot: &Shot) -> bool {
     shot.props.iter().any(|p| p.visual.is_some())
         || shot.actors.iter().any(|a| {
-            a.model.parts.iter().any(|p| matches!(p, Part::Mesh { .. }))
+            a.model.drawing.is_some() || a.model.parts.iter().any(|p| matches!(p, Part::Mesh { .. }))
                 || a.model
                     .parts
                     .iter()
@@ -493,6 +493,7 @@ pub fn frame_key(shot: &Shot, f: &FrameState) -> Fingerprint {
                 }
             }
         }
+        h.add(&format!("{:?}{:?}{:?}",actor.model.drawing,actor.art.forms_at(f.w),actor.art.variants_at(f.w)));
         h.add(&actor.face).f64(actor.face_trust).f64(actor.blink.at(f.w));
         // speed lines come from where the joints were a moment ago
         h.f64(actor.trails);
