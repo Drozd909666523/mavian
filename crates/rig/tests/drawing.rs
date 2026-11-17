@@ -75,3 +75,10 @@ fn angular_paths_interpolate_cyclically_and_reject_incompatible_keys() {
     p.style.view.as_mut().unwrap().paths.insert(45, VectorPath::new(vec![C::Move((0., 0.)), C::Line((1., 0.))]).unwrap());
     assert!(Drawing::new(vec![p], Vec::new(), &rig()).is_err());
 }
+#[test]
+fn mirrored_angular_winding_is_rejected_instead_of_collapsing_between_keys() {
+    let mut p = contour();
+    let mirrored = VectorPath::new(vec![C::Move((0., 0.)), C::Line((-1., 0.)), C::Line((0., 1.)), C::Close]).unwrap();
+    p.style.view = Some(mavian_rig::DrawView { joint: 0, paths: BTreeMap::from([(90, mirrored)]), visible: None });
+    assert!(Drawing::new(vec![p], Vec::new(), &rig()).unwrap_err().0.contains("winding"));
+}

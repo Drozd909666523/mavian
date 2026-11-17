@@ -158,6 +158,9 @@ impl DrawView {
 #[derive(Clone, Debug)]
 pub struct DrawStyle {
     pub view: Option<DrawView>,
+    pub frame: Option<String>,
+    pub clip: Option<String>,
+    pub covered_by: Vec<String>,
     /// Seamless attachment near the first ribbon joint.
     pub root: Option<String>,
     pub foreshorten: f64,
@@ -169,7 +172,17 @@ pub struct DrawStyle {
 }
 impl Default for DrawStyle {
     fn default() -> Self {
-        Self { fill: Some(Paint::Paper), line: 0.6, depth: 0.0, view: None, root: None, foreshorten: 0.0 }
+        Self {
+            fill: Some(Paint::Paper),
+            line: 0.6,
+            depth: 0.0,
+            view: None,
+            frame: None,
+            clip: None,
+            covered_by: Vec::new(),
+            root: None,
+            foreshorten: 0.0,
+        }
     }
 }
 #[derive(Clone, Debug)]
@@ -297,6 +310,18 @@ impl Drawing {
             {
                 return Err(ModelError("drawing fill must be an opaque finite color".into()));
             }
+            for name in p.style.frame.iter().chain(p.style.clip.iter()).chain(p.style.covered_by.iter()) {
+                let i = self.part(name).ok_or_else(|| ModelError("unknown drawing mask/frame".into()))?;
+                if name == &p.name || self.parts[i].style.fill.is_none() {
+                    return Err(ModelError("drawing masks/frames require a distinct filled part".into()));
+                }
+            }
+            if let Some(name) = &p.style.frame {
+                let parent = &self.parts[self.part(name).unwrap()];
+                if !matches!(parent.kind, DrawKind::Contour { .. }) || !matches!(p.kind, DrawKind::Contour { .. }) || parent.style.frame.is_some() {
+                    return Err(ModelError("shared contour frames require a direct contour parent".into()));
+                }
+            }
             if let Some(view) = &p.style.view {
                 if view.joint >= rig.len()
                     || view.paths.keys().any(|a| *a < -180 || *a >= 180)
@@ -309,6 +334,13 @@ impl Drawing {
                 };
                 for target in view.paths.values() {
                     target.validate()?;
+                    let area = |p: &VectorPath| {
+                        let points = p.flatten(0.001);
+                        points.iter().zip(points.iter().cycle().skip(1)).take(points.len()).map(|(a, b)| a.0 * b.1 - a.1 * b.0).sum::<f64>()
+                    };
+                    if path.closed() && area(path) * area(target) <= 0.0 {
+                        return Err(ModelError("closed angular views must preserve winding and landmark correspondence".into()));
+                    }
                     if !path.compatible(target) {
                         return Err(ModelError("view paths require corresponding commands".into()));
                     }

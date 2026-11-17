@@ -142,3 +142,83 @@ fn back_view_hides_facial_features_and_head_pose_selects_its_own_view() {
     shot.actors[0].forget();
     assert_eq!(count(&shot, 0), 0);
 }
+fn screen_triangles(shot: &Shot, frame: &mavian_scene::FrameState, mesh: &mavian_frame::FrameMesh, id: u32) -> Vec<[(f64, f64); 3]> {
+    let _ = shot;
+    mesh.vertices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .chain(mesh.top.as_chunks::<3>().0)
+        .filter(|t| t[0].id == id)
+        .map(|t| {
+            t.map(|v| {
+                let p = frame.cam.project(Vec3 { x: v.pos[0] as f64, y: v.pos[1] as f64, z: v.pos[2] as f64 }).unwrap();
+                (p.x, p.y)
+            })
+        })
+        .collect()
+}
+fn triangle_area(t: &[(f64, f64); 3]) -> f64 {
+    ((t[1].0 - t[0].0) * (t[2].1 - t[0].1) - (t[1].1 - t[0].1) * (t[2].0 - t[0].0)).abs()
+}
+fn inside_triangle(p: (f64, f64), t: &[(f64, f64); 3], margin: f64) -> bool {
+    let sign = ((t[1].0 - t[0].0) * (t[2].1 - t[0].1) - (t[1].1 - t[0].1) * (t[2].0 - t[0].0)).signum();
+    (0..3).all(|i| {
+        let (a, b) = (t[i], t[(i + 1) % 3]);
+        ((b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)) * sign >= margin
+    })
+}
+#[test]
+fn every_turn_frame_keeps_head_volume_and_hair_inside_its_shared_frame() {
+    let shot = shots().into_iter().find(|(n, _)| n.ends_with("turn")).unwrap().1;
+    let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
+    let head = drawing.part("head").unwrap() as u32 + 1;
+    let hair = drawing.part("hair").unwrap() as u32 + 1;
+    let tl = shot.timeline();
+    for n in 0..tl.len() {
+        let f = shot.frame(&tl, n);
+        let mesh = mavian_frame::build(&shot, &f);
+        let hs = screen_triangles(&shot, &f, &mesh, head);
+        let hair = screen_triangles(&shot, &f, &mesh, hair);
+        let points: Vec<_> = hs.iter().flatten().copied().collect();
+        let x = points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max) - points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+        let y = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max) - points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        assert!(x / y > 0.65, "head collapsed at frame {n}: {}", x / y);
+        let ratio = hair.iter().map(triangle_area).sum::<f64>() / hs.iter().map(triangle_area).sum::<f64>();
+        assert!((0.1..=1.001).contains(&ratio), "hair volume at {n}: {ratio}");
+        for p in hair.iter().flatten() {
+            assert!(hs.iter().any(|t| inside_triangle(*p, t, -0.02)), "hair detached at {n}: {p:?}");
+        }
+    }
+}
+#[test]
+fn crouch_and_turn_masks_keep_neck_and_hips_out_of_the_shirt() {
+    for (name, shot) in shots().into_iter().filter(|(n, _)| n.ends_with("poses") || n.ends_with("turn")) {
+        let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
+        let id = |name: &str| drawing.part(name).unwrap() as u32 + 1;
+        let tl = shot.timeline();
+        for n in (0..tl.len()).step_by(3) {
+            let f = shot.frame(&tl, n);
+            let mesh = mavian_frame::build(&shot, &f);
+            let body = screen_triangles(&shot, &f, &mesh, id("body"));
+            for namepart in ["neck", "leg_l", "leg_r", "waist"] {
+                for t in screen_triangles(&shot, &f, &mesh, id(namepart)) {
+                    let center = ((t[0].0 + t[1].0 + t[2].0) / 3., (t[0].1 + t[1].1 + t[2].1) / 3.);
+                    assert!(!body.iter().any(|t| inside_triangle(center, t, 0.001)), "{name} frame {n}: {namepart} leaks through shirt");
+                }
+            }
+        }
+    }
+}
+#[test]
+fn profile_mouth_preserves_left_to_right_correspondence_between_views() {
+    let shot = shots().remove(0).1;
+    let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
+    let mouth = &drawing.parts()[drawing.part("mouth").unwrap()];
+    for angle in [-90., -75., -45., 0., 45., 75., 90.] {
+        let points = mouth.view_path(&BTreeMap::from([("smile".into(), 1.)]), None, angle).unwrap().flatten(0.0001);
+        let width = points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max) - points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+        let height = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max) - points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        assert!(width / height > 3.0, "mouth became a vertical slit at {angle}: {width}/{height}");
+    }
+}

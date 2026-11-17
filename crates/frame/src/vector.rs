@@ -293,7 +293,9 @@ pub(super) fn actor(
         let style = (base, sref, ink);
         let shift = part.style.depth * actor.scale;
         match &part.kind {
-            DrawKind::Contour { joint, end, orient, .. } => {
+            DrawKind::Contour { .. } => {
+                let frame = part.style.frame.as_deref().map(|n| &drawing.parts()[drawing.part(n).unwrap()]).unwrap_or(part);
+                let DrawKind::Contour { joint, end, orient, .. } = &frame.kind else { unreachable!("validated contour frame") };
                 let Some(origin) = f.cam.project(fig.joints[*joint]) else { continue };
                 let destination = match end {
                     Some(j) => {
@@ -317,11 +319,12 @@ pub(super) fn actor(
                 let right = (-up.1, up.0);
                 let ys = if destination.is_some() { len } else { origin.scale * actor.scale };
                 let xs = origin.scale * actor.scale;
-                let angle = part.style.view.as_ref().map_or(0.0, |v| {
-                    let view = (f.cam.pos - fig.joints[v.joint]).norm();
-                    let rot = fig.rots[v.joint];
+                let angle = {
+                    let joint = frame.style.view.as_ref().map_or(*joint, |v| v.joint);
+                    let view = (f.cam.pos - fig.joints[joint]).norm();
+                    let rot = fig.rots[joint];
                     (m::atan2(view.dot(rot.col(0).norm()), view.dot(rot.col(2).norm())).to_degrees() + 180.0).rem_euclid(360.0) - 180.0
-                });
+                };
                 let visibility = part.style.view.as_ref().map_or(1.0, |v| v.visibility(angle));
                 if visibility == 0.0 {
                     continue;
@@ -435,6 +438,7 @@ pub(super) fn actor(
             top.extend(b.out.drain(start..));
         }
     }
+    masks::apply(b, actor, ids, first_vertex, first_curve, top, first_top);
     join_contours(b, actor, fig, ids, first_curve, first_vertex, &top[first_top..]);
     if actor.trails > 0.0 {
         for &j in &model.trails {
@@ -463,3 +467,6 @@ pub(super) fn actor(
         }
     }
 }
+
+#[path = "vector_masks.rs"]
+mod masks;

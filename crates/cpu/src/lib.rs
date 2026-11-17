@@ -20,7 +20,7 @@ use mavian_frame::{
 use mavian_scene::{FrameState, Shot};
 
 /// Version of the CPU drawing: bump with the GPU's on any edit that changes the picture.
-pub const VERSION: &str = "cpu-13";
+pub const VERSION: &str = "cpu-14";
 
 mod vector;
 

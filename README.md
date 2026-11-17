@@ -243,6 +243,29 @@ use the head joint, so independently authored head turns work. Corresponding
 path commands interpolate cyclically through the rear seam. Explicit replacement
 states override the view path, and morph deltas are added afterward.
 
+Closed view keys must preserve winding as well as command topology. Mirroring
+coordinates alone reverses the contour: reindex the landmarks in the original
+orientation before interpolation. The importer rejects reversed winding instead
+of allowing a head/hair silhouette to collapse between views. Open strokes also
+need consistent endpoint correspondence; the example keeps the mouth's left and
+right endpoints in the same order in every view.
+
+A child contour can set `frame="head"`. It inherits that contour's projected
+origin, span/up axes and view-angle source, and is clipped to its actual filled
+silhouette by default. Hair, eyes and mouth can therefore share one head frame
+while retaining their own authored view paths and depth offsets. Frames currently
+support one direct contour parent. `clip="part"` can also explicitly clip a
+contour to another filled part.
+
+`covered_by=["body"]` removes a subject's fill and outline wherever the named
+part covers it in the image, independently of spatial depth. It is available on
+contours and ribbons. The example uses it for the neck and top of the trousers,
+and keeps cuffs behind hands. Filled triangles are intersected/subtracted in
+screen space while retaining subject depth; curves are clipped against the same
+masks. Mask inputs are the original unmasked fills of the named parts; this is
+an explicit drawing operation, not recursive mask composition or a collision
+constraint. Garment masking does not move the rig or resize its collision proxy.
+
 Facial contours can set `visible=(-110,110)`. They disappear outside that signed
 range and shrink about their local centre over the final 10 degrees near each
 edge. This supports hiding the far eye in profile and the entire face from

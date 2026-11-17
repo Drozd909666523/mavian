@@ -15,23 +15,39 @@ PANTS = "#566c85"
 INK = "#30363c"
 
 
-def head_shape(side=0):
-    points = [(.185,0),(.13,.145),(0,.205),(-.13,.145),(-.185,0),(-.13,-.145),(0,-.205),(.13,-.145)]
-    if side:
-        points = [(side*x,y) for x,y in [(.16,.025),(.11,.15),(-.02,.205),(-.13,.145),(-.15,.01),(-.10,-.15),(.015,-.195),(.095,-.095)]]
-    path=Path().move_to(*points[0])
-    for i in range(len(points)):
-        a,b,c,d=points[(i-1)%8],points[i],points[(i+1)%8],points[(i+2)%8]
+def smooth_outline(points):
+    path = Path().move_to(*points[0])
+    n = len(points)
+    for i in range(n):
+        a,b,c,d=points[(i-1)%n],points[i],points[(i+1)%n],points[(i+2)%n]
         path=path.cubic_to(b[0]+(c[0]-a[0])/6,b[1]+(c[1]-a[1])/6,c[0]-(d[0]-b[0])/6,c[1]-(d[1]-b[1])/6,*c)
     return path.close()
 
 
-def hair_side(sign):
-    return (Path().move_to(sign*.11,.10)
-            .cubic_to(sign*.15,.22,sign*.06,.26,sign*-.035,.22)
-            .line_to(sign*-.08,.25).line_to(sign*-.075,.20)
-            .cubic_to(sign*-.19,.23,sign*-.185,.13,sign*-.14,.055)
-            .cubic_to(sign*-.075,.125,sign*.03,.14,sign*.11,.10).close())
+def head_shape(side=0):
+    from math import cos, sin, tau
+    points=[(.185*cos(tau*i/12),.205*sin(tau*i/12)) for i in range(12)]
+    if side:
+        points=[(.185,-.005),(.125,.07),(.09,.17),(-.015,.21),(-.105,.19),(-.15,.11),
+                (-.16,.01),(-.14,-.10),(-.075,-.175),(.02,-.20),(.09,-.13),(.115,-.045)]
+        if side<0:
+            points=[(-points[(6-i)%12][0],points[(6-i)%12][1]) for i in range(12)]
+    return smooth_outline(points)
+
+
+def hair_shape(side=0):
+    points=[(.18,.06),(.19,.16),(.07,.23),(-.01,.22),(-.13,.23),(-.195,.14),(-.18,.06),(0,.11)]
+    if abs(side)==1:
+        points=[(.10,.11),(.11,.19),(.025,.23),(-.035,.22),(-.13,.21),(-.16,.14),(-.14,.065),(-.035,.12)]
+        if side<0:
+            points=[(-points[(6-i)%8][0],points[(6-i)%8][1]) for i in range(8)]
+    elif side==2:
+        points=[(.17,-.06),(.185,.12),(.08,.23),(-.015,.22),(-.13,.23),(-.18,.12),(-.16,-.08),(0,-.12)]
+    return smooth_outline(points)
+
+
+def waist(width=1.0):
+    return Path.polygon([(-.16*width,.035),(.16*width,.035),(.15*width,-.10),(-.15*width,-.10)])
 
 
 def shirt(width=1.0):
@@ -41,43 +57,38 @@ def shirt(width=1.0):
             .cubic_to(-.19 * width, .82, -.16 * width, .35, -.145 * width, -.03).close())
 
 
-def hair_shape(width=1.0):
-    return (Path().move_to(-.18 * width, .035)
-            .cubic_to(-.24 * width, .15, -.12 * width, .25, -.035 * width, .21)
-            .line_to(.05 * width, .265).line_to(.055 * width, .21)
-            .cubic_to(.19 * width, .23, .215 * width, .12, .175 * width, .06)
-            .cubic_to(.09 * width, .13, -.09 * width, .11, -.18 * width, .035).close())
-
-
 def mouth_side(sign):
-    return Path().move_to(sign * .025, -.085).cubic_to(sign * .04, -.10, sign * .06, -.10, sign * .07, -.085)
+    left, right = sorted((sign * .055, sign * .085))
+    width = right - left
+    return Path().move_to(left, -.085).cubic_to(left + width/3, -.091, right - width/3, -.091, right, -.085)
 
 
 def appearance():
     body = shirt()
     puff = shirt(1.08)
     smile = Path().move_to(-0.05, -0.065).cubic_to(-0.025, -0.095, 0.025, -0.095, 0.05, -0.065)
-    grin = Path().move_to(-0.055, -0.055).cubic_to(-0.025, -0.125, 0.025, -0.125, 0.055, -0.055)
+    grin = Path().move_to(-0.06, -0.065).cubic_to(-0.03, -0.095, 0.03, -0.095, 0.06, -0.065)
     hair = hair_shape()
     grip = Path.ellipse(.064, .05)
     parts = []
     for side in ("l", "r"):
         parts += [
-            Ribbon(f"leg_{side}", [f"leg_{side}", f"knee_{side}", f"foot_{side}"], [0.072, 0.058, 0.043], fill=PANTS),
+            Ribbon(f"leg_{side}", [f"leg_{side}", f"knee_{side}", f"foot_{side}"], [0.058, 0.052, 0.04], fill=PANTS, root="waist", covered_by=["body"]),
             Ribbon(f"shoe_{side}", [f"foot_{side}", f"toe_{side}"], [0.047, 0.035], fill=INK),
-            Ribbon(f"arm_{side}", [f"arm_{side}", f"elbow_{side}", f"hand_{side}"], [0.052, 0.044, 0.034], fill=SHIRT, root="body", foreshorten=1.0),
+            Ribbon(f"arm_{side}", [f"arm_{side}", f"elbow_{side}", f"hand_{side}"], [0.045, 0.038, 0.025], fill=SHIRT, root="body", foreshorten=1.0, covered_by=[f"hand_{side}"]),
         ]
     parts += [
-        Ribbon("neck", ["chest", "head"], [0.045, 0.035], fill=SKIN),
+        Contour("waist", "pelvis", waist(), fill=PANTS, views={-90:waist(.55),90:waist(.55),-180:waist()}, view_joint="pelvis", covered_by=["body"]),
+        Ribbon("neck", ["chest", "head"], [0.04, 0.032], fill=SKIN, covered_by=["body"]),
         Contour("body", "pelvis", body, end="chest", fill=SHIRT, depth=0.003, morphs={"puff": puff}, views={-90: shirt(.55), 90: shirt(.55), -180: shirt(.95)}, view_joint="chest"),
         Contour("head", "head", head_shape(), orient=("chest", "head"), fill=SKIN, depth=0.007, views={-90: head_shape(1), 90: head_shape(-1), -180: head_shape()}),
-        Contour("hair", "head", hair, orient=("chest", "head"), fill=INK, depth=0.011, views={-90: hair_side(1), 90: hair_side(-1), -180: hair_shape(.95)}),
-        Contour("eye_l", "head", Path.ellipse(0.014, 0.025, center=(-0.065, 0.018)), orient=("chest", "head"), fill=INK, line=0, depth=0.014, views={90: Path.ellipse(.009,.024,center=(-.075,.02)), -90: Path.ellipse(.009,.024,center=(.075,.02))}, visible=(-75,110)),
-        Contour("eye_r", "head", Path.ellipse(0.014, 0.025, center=(0.065, 0.018)), orient=("chest", "head"), fill=INK, line=0, depth=0.014, views={90: Path.ellipse(.009,.024,center=(-.075,.02)), -90: Path.ellipse(.009,.024,center=(.075,.02))}, visible=(-110,75)),
-        Contour("mouth", "head", smile, orient=("chest", "head"), fill=None, depth=0.015, morphs={"smile": grin}, views={-90: mouth_side(1), 90: mouth_side(-1)}, visible=(-110,110)),
+        Contour("hair", "head", hair, orient=("chest", "head"), fill=INK, line=0, depth=0.011, frame="head", views={-90: hair_shape(1), 90: hair_shape(-1), -180: hair_shape(2)}),
+        Contour("eye_l", "head", Path.ellipse(0.014, 0.025, center=(-0.065, 0.018)), orient=("chest", "head"), fill=INK, line=0, depth=0.014, frame="head", views={90: Path.ellipse(.009,.024,center=(-.075,.02)), -90: Path.ellipse(.009,.024,center=(.075,.02))}, visible=(-75,110)),
+        Contour("eye_r", "head", Path.ellipse(0.014, 0.025, center=(0.065, 0.018)), orient=("chest", "head"), fill=INK, line=0, depth=0.014, frame="head", views={90: Path.ellipse(.009,.024,center=(-.075,.02)), -90: Path.ellipse(.009,.024,center=(.075,.02))}, visible=(-110,75)),
+        Contour("mouth", "head", smile, orient=("chest", "head"), fill=None, depth=0.015, frame="head", morphs={"smile": grin}, views={-90: mouth_side(1), 90: mouth_side(-1)}, visible=(-110,110)),
     ]
     for side in ("l", "r"):
-        parts.append(Contour(f"hand_{side}", f"hand_{side}", Path.ellipse(0.044, 0.05), fill=SKIN, depth=0.002, variants={"grip": grip}))
+        parts.append(Contour(f"hand_{side}", f"hand_{side}", Path.ellipse(0.054, 0.057), fill=SKIN, depth=0.002, variants={"grip": grip}))
     return Drawing(parts, over=[("head", "neck"), ("body", "neck"), ("hair", "head"), ("eye_l", "head"), ("eye_r", "head"),
                                 ("mouth", "head"), ("hand_l", "arm_l"), ("hand_r", "arm_r"),
                                 ("body", "leg_l"), ("body", "leg_r"), ("shoe_l", "leg_l"), ("shoe_r", "leg_r")])

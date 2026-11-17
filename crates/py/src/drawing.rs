@@ -126,7 +126,7 @@ pub struct PyContour {
 #[pymethods]
 impl PyContour {
     #[new]
-    #[pyo3(signature=(name,joint,path,*,end=None,orient=None,fill=Some("paper"),line=0.6,depth=0.0,morphs=None,variants=None,views=None,view_joint=None,visible=None))]
+    #[pyo3(signature=(name,joint,path,*,end=None,orient=None,fill=Some("paper"),line=0.6,depth=0.0,morphs=None,variants=None,views=None,view_joint=None,visible=None,frame=None,clip=None,covered_by=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         name: String,
@@ -142,7 +142,14 @@ impl PyContour {
         views: Option<&Bound<'_, PyDict>>,
         view_joint: Option<String>,
         visible: Option<(f64, f64)>,
+        frame: Option<String>,
+        clip: Option<String>,
+        covered_by: Option<Vec<String>>,
     ) -> PyResult<Self> {
+        let mut style = style(fill, line, depth)?;
+        style.clip = clip.or_else(|| frame.clone());
+        style.frame = frame;
+        style.covered_by = covered_by.unwrap_or_default();
         Ok(Self {
             spec: Spec {
                 name,
@@ -153,7 +160,7 @@ impl PyContour {
                 view_joint,
                 visible,
                 kind: SpecKind::Contour { joint, end, orient, path: path.get().path()?, morphs: paths(morphs)?, variants: paths(variants)? },
-                style: style(fill, line, depth)?,
+                style,
             },
         })
     }
@@ -166,7 +173,7 @@ pub struct PyRibbon {
 #[pymethods]
 impl PyRibbon {
     #[new]
-    #[pyo3(signature=(name,joints,widths,*,fill=Some("paper"),line=0.6,depth=0.0,root=None,foreshorten=0.0))]
+    #[pyo3(signature=(name,joints,widths,*,fill=Some("paper"),line=0.6,depth=0.0,root=None,foreshorten=0.0,covered_by=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         name: String,
@@ -177,10 +184,12 @@ impl PyRibbon {
         depth: f64,
         root: Option<String>,
         foreshorten: f64,
+        covered_by: Option<Vec<String>>,
     ) -> PyResult<Self> {
         let mut style = style(fill, line, depth)?;
         style.root = root;
         style.foreshorten = foreshorten;
+        style.covered_by = covered_by.unwrap_or_default();
         Ok(Self { spec: Spec { name, kind: SpecKind::Ribbon { joints, widths }, style, views: BTreeMap::new(), view_joint: None, visible: None } })
     }
 }
