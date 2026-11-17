@@ -138,14 +138,29 @@ impl VectorPath {
         out
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
     Paper,
     Ink,
     Color([f32; 4]),
 }
 #[derive(Clone, Debug)]
+pub struct DrawView {
+    pub joint: usize,
+    pub paths: BTreeMap<i32, VectorPath>,
+    pub visible: Option<(f64, f64)>,
+}
+impl DrawView {
+    pub fn visibility(&self, angle: f64) -> f64 {
+        self.visible.map_or(1.0, |(a, b)| ((angle - a) / 10.0).clamp(0.0, 1.0).min(((b - angle) / 10.0).clamp(0.0, 1.0)))
+    }
+}
+#[derive(Clone, Debug)]
 pub struct DrawStyle {
+    pub view: Option<DrawView>,
+    /// Seamless attachment near the first ribbon joint.
+    pub root: Option<String>,
+    pub foreshorten: f64,
     pub fill: Option<Paint>,
     /// Fraction of the scene line width; zero disables the outline.
     pub line: f64,
@@ -154,7 +169,7 @@ pub struct DrawStyle {
 }
 impl Default for DrawStyle {
     fn default() -> Self {
-        Self { fill: Some(Paint::Paper), line: 0.6, depth: 0.0 }
+        Self { fill: Some(Paint::Paper), line: 0.6, depth: 0.0, view: None, root: None, foreshorten: 0.0 }
     }
 }
 #[derive(Clone, Debug)]
@@ -184,6 +199,35 @@ impl DrawPart {
             DrawKind::Contour { joint, .. } => *joint == j,
             DrawKind::Ribbon { joints, .. } => joints.last() == Some(&j),
         }
+    }
+    pub fn view_path(&self, forms: &BTreeMap<String, f64>, variant: Option<&str>, angle: f64) -> Option<VectorPath> {
+        let DrawKind::Contour { path, morphs, variants, .. } = &self.kind else { return None };
+        let mut result = path.clone();
+        if let Some(view) = &self.style.view
+            && !view.paths.is_empty()
+        {
+            let mut paths = view.paths.clone();
+            paths.entry(0).or_insert_with(|| path.clone());
+            let mut keys: Vec<_> = paths.iter().map(|(a, p)| (*a as f64, p)).collect();
+            keys.insert(0, (keys.last().unwrap().0 - 360.0, keys.last().unwrap().1));
+            keys.push((keys[1].0 + 360.0, keys[1].1));
+            for w in keys.windows(2) {
+                if angle >= w[0].0 && angle <= w[1].0 {
+                    result = w[0].1.clone();
+                    result.add_delta(w[0].1, w[1].1, (angle - w[0].0) / (w[1].0 - w[0].0));
+                    break;
+                }
+            }
+        }
+        if let Some(p) = variant.and_then(|n| variants.get(n)) {
+            result = p.clone();
+        }
+        for (n, t) in morphs {
+            if let Some(w) = forms.get(n) {
+                result.add_delta(path, t, *w);
+            }
+        }
+        Some(result)
     }
     pub fn path(&self, forms: &BTreeMap<String, f64>, variant: Option<&str>) -> Option<VectorPath> {
         let DrawKind::Contour { path, morphs, variants, .. } = &self.kind else { return None };
@@ -242,6 +286,9 @@ impl Drawing {
             if p.name.is_empty() || !names.insert(&p.name) {
                 return Err(ModelError("drawing part names must be nonempty and unique".into()));
             }
+            if !p.style.foreshorten.is_finite() || !(0.0..=1.0).contains(&p.style.foreshorten) {
+                return Err(ModelError("foreshorten must be in [0,1]".into()));
+            }
             if !p.style.line.is_finite() || p.style.line < 0.0 || p.style.line > 10.0 || !p.style.depth.is_finite() || p.style.depth.abs() > 1.0 {
                 return Err(ModelError("drawing line must be in [0,10] and depth in [-1,1] metres".into()));
             }
@@ -249,6 +296,33 @@ impl Drawing {
                 && (c[3] != 1.0 || c.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)))
             {
                 return Err(ModelError("drawing fill must be an opaque finite color".into()));
+            }
+            if let Some(view) = &p.style.view {
+                if view.joint >= rig.len()
+                    || view.paths.keys().any(|a| *a < -180 || *a >= 180)
+                    || view.visible.is_some_and(|(a, b)| !a.is_finite() || !b.is_finite() || a >= b || a < -180.0 || b > 180.0)
+                {
+                    return Err(ModelError("invalid vector view anchors or angle range".into()));
+                }
+                let DrawKind::Contour { path, .. } = &p.kind else {
+                    return Err(ModelError("view paths require a contour".into()));
+                };
+                for target in view.paths.values() {
+                    target.validate()?;
+                    if !path.compatible(target) {
+                        return Err(ModelError("view paths require corresponding commands".into()));
+                    }
+                }
+            }
+            if let Some(root) = &p.style.root {
+                let parent = self.part(root).ok_or_else(|| ModelError("unknown ribbon root".into()))?;
+                if root == &p.name
+                    || !matches!(p.kind, DrawKind::Ribbon { .. })
+                    || p.style.fill.is_none()
+                    || p.style.fill != self.parts[parent].style.fill
+                {
+                    return Err(ModelError("seamless roots require distinct parts with the same opaque fill".into()));
+                }
             }
             match &p.kind {
                 DrawKind::Contour { joint, end, orient, path, morphs, variants } => {

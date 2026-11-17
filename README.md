@@ -160,7 +160,8 @@ Select a variant with `-v`, or render every variant with `--all`:
 
 The main scene and `profile` variant grab and place a cup. `poses` demonstrates
 bending, waving and shape controls on held drawings; `flat` is a separate
-character authored entirely with XY joint offsets and vector paths.
+character authored entirely with XY joint offsets and vector paths. `turn`
+rotates the character through 360 degrees with authored front/side/back paths.
 
 Attach a drawing to an existing motion/contact rig:
 
@@ -233,9 +234,36 @@ at the character's held drawing time, so twos and isolated/reverse frame
 sampling stay repeatable. Unknown anchors, controls/states, invalid widths,
 nonfinite data and incompatible morphs are rejected during authoring.
 
-This stage uses camera-facing drawings. It does not infer profile/back designs,
-automatically choose expressions from actions, import SVG documents or raster
-cutouts, or supply a general graphic-constraint solver. Expressions and hand
+Contours can now supply `views={-180: back, -90: right_profile, 90: left_profile}`.
+The base path supplies angle 0 unless explicitly overridden. Keys are signed
+integer degrees in [-180,180); the signed view angle comes from the camera
+relative to the part's joint orientation. `view_joint="chest"` can give a body
+contour its own orientation source. Head contours and facial features normally
+use the head joint, so independently authored head turns work. Corresponding
+path commands interpolate cyclically through the rear seam. Explicit replacement
+states override the view path, and morph deltas are added afterward.
+
+Facial contours can set `visible=(-110,110)`. They disappear outside that signed
+range and shrink about their local centre over the final 10 degrees near each
+edge. This supports hiding the far eye in profile and the entire face from
+behind. It is an authored visibility rule, not automatic feature reconstruction.
+
+A same-color ribbon can declare `root="body"`. Internal outline samples of the
+ribbon and named parent are removed where they enter the other's actual fill
+within 2.8 starting half-widths of the projected root. Fill triangles and motion
+anchors are preserved. The restriction to identical opaque fills prevents
+silently removing a skin/clothing material boundary. This creates a continuous
+sleeve/body outline without hiding all subsequent arm crossings.
+
+`Ribbon(..., foreshorten=1.0)` optionally straightens the intermediate projected
+chain when its projected length is small relative to spatial chain length.
+The correction blends from zero at ratio 0.55 to full at 0.30, retaining the
+first and last projected anchors. Default is 0.0. It changes only drawn
+intermediate controls; it does not move IK joints or grip endpoints.
+
+View drawings must be supplied by the author. The engine does not automatically
+choose expressions from actions, import SVG documents or raster cutouts,
+or supply a general graphic-constraint solver. Expressions and hand
 states are authored explicitly. Legacy `face` / `blink` settings affect the
 native face; vector facial features use drawing controls. Parts whose required
 anchors are behind the camera are omitted. Mesh-only prop visuals remain a

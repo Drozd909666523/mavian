@@ -60,3 +60,18 @@ fn invalid_paths_bindings_and_overlap_rules_fail_before_rendering() {
     let part = DrawPart { name: "arm".into(), kind: DrawKind::Ribbon { joints: vec![0, 1], widths: vec![0.1, -0.1] }, style: DrawStyle::default() };
     assert!(Drawing::new(vec![part], Vec::new(), &rig()).is_err());
 }
+#[test]
+fn angular_paths_interpolate_cyclically_and_reject_incompatible_keys() {
+    let mut p = contour();
+    let base = triangle();
+    let target = VectorPath::new(vec![C::Move((0., 0.)), C::Line((2., 0.)), C::Line((0., 1.)), C::Close]).unwrap();
+    p.style.view = Some(mavian_rig::DrawView { joint: 0, paths: BTreeMap::from([(90, target.clone()), (-180, base)]), visible: None });
+    assert_eq!(p.view_path(&BTreeMap::new(), None, 45.).unwrap().commands()[1], C::Line((1.5, 0.)));
+    assert_eq!(p.view_path(&BTreeMap::new(), None, 90.).unwrap(), target);
+    let a = p.view_path(&BTreeMap::new(), None, 179.999).unwrap();
+    let b = p.view_path(&BTreeMap::new(), None, -179.999).unwrap();
+    let x = |p: VectorPath| if let C::Line((x, _)) = p.commands()[1] { x } else { panic!() };
+    assert!((x(a) - x(b)).abs() < 0.0001);
+    p.style.view.as_mut().unwrap().paths.insert(45, VectorPath::new(vec![C::Move((0., 0.)), C::Line((1., 0.))]).unwrap());
+    assert!(Drawing::new(vec![p], Vec::new(), &rig()).is_err());
+}

@@ -87,6 +87,7 @@ pub type Shadow = [f32; 6];
 
 /// A silhouette curve of a part: points on its surface in the world, and how
 /// its line is drawn.
+#[derive(Clone)]
 pub struct Curve {
     pub points: Vec<Vec3>,
     /// the solid the curve lies on, and the model part it belongs to

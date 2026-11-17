@@ -86,7 +86,7 @@ fn style(fill: Option<&str>, line: f64, depth: f64) -> PyResult<DrawStyle> {
             }
         })
         .transpose()?;
-    Ok(DrawStyle { fill, line, depth })
+    Ok(DrawStyle { fill, line, depth, ..DrawStyle::default() })
 }
 fn paths(dict: Option<&Bound<'_, PyDict>>) -> PyResult<BTreeMap<String, VectorPath>> {
     dict.map_or_else(
@@ -114,6 +114,9 @@ struct Spec {
     name: String,
     kind: SpecKind,
     style: DrawStyle,
+    views: BTreeMap<i32, VectorPath>,
+    view_joint: Option<String>,
+    visible: Option<(f64, f64)>,
 }
 #[pyclass(name = "Contour", frozen)]
 #[derive(Clone)]
@@ -123,7 +126,7 @@ pub struct PyContour {
 #[pymethods]
 impl PyContour {
     #[new]
-    #[pyo3(signature=(name,joint,path,*,end=None,orient=None,fill=Some("paper"),line=0.6,depth=0.0,morphs=None,variants=None))]
+    #[pyo3(signature=(name,joint,path,*,end=None,orient=None,fill=Some("paper"),line=0.6,depth=0.0,morphs=None,variants=None,views=None,view_joint=None,visible=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         name: String,
@@ -136,10 +139,19 @@ impl PyContour {
         depth: f64,
         morphs: Option<&Bound<'_, PyDict>>,
         variants: Option<&Bound<'_, PyDict>>,
+        views: Option<&Bound<'_, PyDict>>,
+        view_joint: Option<String>,
+        visible: Option<(f64, f64)>,
     ) -> PyResult<Self> {
         Ok(Self {
             spec: Spec {
                 name,
+                views: views.map_or_else(
+                    || Ok(BTreeMap::new()),
+                    |d| d.iter().map(|(a, p)| Ok((a.extract::<i32>()?, p.cast::<PyVectorPath>()?.get().path()?))).collect::<PyResult<_>>(),
+                )?,
+                view_joint,
+                visible,
                 kind: SpecKind::Contour { joint, end, orient, path: path.get().path()?, morphs: paths(morphs)?, variants: paths(variants)? },
                 style: style(fill, line, depth)?,
             },
@@ -154,9 +166,22 @@ pub struct PyRibbon {
 #[pymethods]
 impl PyRibbon {
     #[new]
-    #[pyo3(signature=(name,joints,widths,*,fill=Some("paper"),line=0.6,depth=0.0))]
-    fn new(name: String, joints: Vec<String>, widths: Vec<f64>, fill: Option<&str>, line: f64, depth: f64) -> PyResult<Self> {
-        Ok(Self { spec: Spec { name, kind: SpecKind::Ribbon { joints, widths }, style: style(fill, line, depth)? } })
+    #[pyo3(signature=(name,joints,widths,*,fill=Some("paper"),line=0.6,depth=0.0,root=None,foreshorten=0.0))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        name: String,
+        joints: Vec<String>,
+        widths: Vec<f64>,
+        fill: Option<&str>,
+        line: f64,
+        depth: f64,
+        root: Option<String>,
+        foreshorten: f64,
+    ) -> PyResult<Self> {
+        let mut style = style(fill, line, depth)?;
+        style.root = root;
+        style.foreshorten = foreshorten;
+        Ok(Self { spec: Spec { name, kind: SpecKind::Ribbon { joints, widths }, style, views: BTreeMap::new(), view_joint: None, visible: None } })
     }
 }
 #[pyclass(name = "Drawing", frozen)]
@@ -204,7 +229,19 @@ impl PyDrawing {
                         DrawKind::Ribbon { joints: joints.iter().map(|j| joint(j)).collect::<PyResult<_>>()?, widths: widths.clone() }
                     }
                 };
-                Ok(DrawPart { name: p.name.clone(), kind, style: p.style.clone() })
+                let mut style = p.style.clone();
+                if !p.views.is_empty() || p.visible.is_some() {
+                    let anchor = match &kind {
+                        DrawKind::Contour { joint, .. } => *joint,
+                        _ => 0,
+                    };
+                    style.view = Some(mavian_rig::DrawView {
+                        joint: p.view_joint.as_deref().map(joint).transpose()?.unwrap_or(anchor),
+                        paths: p.views.clone(),
+                        visible: p.visible,
+                    });
+                }
+                Ok(DrawPart { name: p.name.clone(), kind, style })
             })
             .collect::<PyResult<Vec<_>>>()?;
         Drawing::new(parts, self.over.clone(), rig).map_err(|e| PyValueError::new_err(e.0))

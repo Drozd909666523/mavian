@@ -106,3 +106,39 @@ shot=Shot(actors=[a])
     assert!(err.contains("unknown drawing morph channel"), "{err}");
     std::fs::remove_file(file).unwrap();
 }
+#[test]
+fn joined_shoulders_remove_interior_curves_without_moving_fill_or_rig() {
+    let mut shot = shots().into_iter().find(|(n, _)| n.ends_with("poses")).unwrap().1;
+    let tl = shot.timeline();
+    let f = shot.frame(&tl, 24);
+    let joined = mavian_frame::build(&shot, &f);
+    let model = Arc::make_mut(&mut shot.actors[0].model);
+    let mut parts = model.drawing.as_ref().unwrap().parts().to_vec();
+    for p in &mut parts {
+        p.style.root = None;
+    }
+    model.drawing = Some(mavian_rig::Drawing::new(parts, model.drawing.as_ref().unwrap().over().to_vec(), &model.rig).unwrap());
+    let separate = mavian_frame::build(&shot, &f);
+    let positions = |m: &mavian_frame::FrameMesh| m.vertices.iter().chain(&m.top).map(|v| (v.id, v.pos)).collect::<Vec<_>>();
+    assert_eq!(positions(&joined), positions(&separate));
+    assert!(joined.curves.iter().map(|c| c.points.len()).sum::<usize>() < separate.curves.iter().map(|c| c.points.len()).sum::<usize>());
+}
+#[test]
+fn back_view_hides_facial_features_and_head_pose_selects_its_own_view() {
+    let mut shot = shots().into_iter().find(|(n, _)| n.ends_with("turn")).unwrap().1;
+    let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
+    let eye = drawing.part("eye_l").unwrap() as u32 + 1;
+    let count = |shot: &Shot, n| {
+        let m = mavian_frame::build(shot, &shot.frame(&shot.timeline(), n));
+        m.vertices.iter().chain(&m.top).filter(|v| v.id == eye).count()
+    };
+    assert!(count(&shot, 0) > 0);
+    assert_eq!(count(&shot, 96), 0);
+    shot.actors[0].facing = 0.0.into();
+    let model = Arc::make_mut(&mut shot.actors[0].model);
+    let pose = model.rig.pose().base(model.pose("stand").unwrap()).set("head", (0, 0, 180)).build().unwrap();
+    model.add_pose("back_head", pose).unwrap();
+    shot.actors[0].poses = mavian_scene::Poses::Fixed("back_head".into());
+    shot.actors[0].forget();
+    assert_eq!(count(&shot, 0), 0);
+}

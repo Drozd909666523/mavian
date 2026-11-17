@@ -152,6 +152,91 @@ fn fill(
         curve(b, id, &path, true, depth, style);
     }
 }
+fn join_contours(
+    b: &mut Builder,
+    actor: &mavian_scene::Actor,
+    fig: &mavian_rig::Figure,
+    ids: &[Vec<u32>],
+    first_curve: usize,
+    first_vertex: usize,
+    top: &[Vertex],
+) {
+    let drawing = actor.model.drawing.as_ref().unwrap();
+    let mut triangles = BTreeMap::<u32, Vec<[Point2; 3]>>::new();
+    for t in b.out[first_vertex..].as_chunks::<3>().0.iter().chain(top.as_chunks::<3>().0) {
+        let points: Option<Vec<_>> =
+            t.iter().map(|v| b.cam.project(Vec3 { x: v.pos[0] as f64, y: v.pos[1] as f64, z: v.pos[2] as f64 }).map(|p| (p.x, p.y))).collect();
+        if let Some(p) = points {
+            triangles.entry(t[0].id).or_default().push([p[0], p[1], p[2]]);
+        }
+    }
+    let inside = |p: Point2, id: u32| {
+        triangles.get(&id).is_some_and(|ts| {
+            ts.iter().any(|t| {
+                let cross = |a: Point2, b: Point2| a.0 * b.1 - a.1 * b.0;
+                let sign = cross(sub(t[1], t[0]), sub(t[2], t[0])).signum();
+                (0..3).all(|i| {
+                    let d = sub(t[(i + 1) % 3], t[i]);
+                    cross(d, sub(p, t[i])) * sign > 1e-6
+                })
+            })
+        })
+    };
+    let mut joins = Vec::new();
+    for (i, p) in drawing.parts().iter().enumerate() {
+        if let Some(root) = &p.style.root
+            && let DrawKind::Ribbon { joints, widths } = &p.kind
+            && let Some(center) = b.cam.project(fig.joints[joints[0]])
+        {
+            joins.push((ids[i][0], ids[drawing.part(root).unwrap()][0], (center.x, center.y), center.scale * actor.scale * widths[0] * 2.8));
+        }
+    }
+    let curves = b.curves.split_off(first_curve);
+    for c in curves {
+        let hidden: Vec<_> = c
+            .points
+            .iter()
+            .map(|p| {
+                b.cam.project(*p).is_some_and(|p| {
+                    joins.iter().any(|(a, z, center, r)| {
+                        let other = if c.id == *a {
+                            *z
+                        } else if c.id == *z {
+                            *a
+                        } else {
+                            return false;
+                        };
+                        length(sub((p.x, p.y), *center)) < *r && inside((p.x, p.y), other)
+                    })
+                })
+            })
+            .collect();
+        if !hidden.iter().any(|h| *h) {
+            b.curves.push(c);
+            continue;
+        }
+        let n = c.points.len();
+        let start = if c.closed { hidden.iter().position(|h| *h).unwrap() + 1 } else { 0 };
+        let mut run = Vec::new();
+        for k in 0..=n {
+            let i = (start + k) % n;
+            if k < n && !hidden[i] {
+                run.push(c.points[i]);
+            } else if !run.is_empty() {
+                if run.len() > 1 {
+                    let mut piece = c.clone();
+                    piece.points = std::mem::take(&mut run);
+                    piece.closed = false;
+                    piece.taper.clear();
+                    b.curves.push(piece);
+                } else {
+                    run.clear();
+                }
+            }
+        }
+    }
+}
+
 fn paint(p: &Paint, paper: [f32; 4], ink: [f32; 4]) -> [f32; 4] {
     match p {
         Paint::Paper => paper,
@@ -179,6 +264,9 @@ pub(super) fn actor(
     let paper = color(&st.paper);
     let sref = f.cam.project(fig.joints[model.root]).map_or(SCALE0, |p| p.scale);
     let forms = actor.art.forms_at(f.w);
+    let first_curve = b.curves.len();
+    let first_vertex = b.out.len();
+    let first_top = top.len();
     for (k, part) in drawing.parts().iter().enumerate() {
         let id = ids[k][0];
         let start = b.out.len();
@@ -229,8 +317,25 @@ pub(super) fn actor(
                 let right = (-up.1, up.0);
                 let ys = if destination.is_some() { len } else { origin.scale * actor.scale };
                 let xs = origin.scale * actor.scale;
-                let path = part.path(&forms, actor.art.variant(&part.name, f.w)).unwrap();
-                let local = path.flatten(0.2 / xs.max(ys).max(1.0));
+                let angle = part.style.view.as_ref().map_or(0.0, |v| {
+                    let view = (f.cam.pos - fig.joints[v.joint]).norm();
+                    let rot = fig.rots[v.joint];
+                    (m::atan2(view.dot(rot.col(0).norm()), view.dot(rot.col(2).norm())).to_degrees() + 180.0).rem_euclid(360.0) - 180.0
+                });
+                let visibility = part.style.view.as_ref().map_or(1.0, |v| v.visibility(angle));
+                if visibility == 0.0 {
+                    continue;
+                }
+                let path = part.view_path(&forms, actor.art.variant(&part.name, f.w), angle).unwrap();
+                let mut local = path.flatten(0.2 / xs.max(ys).max(1.0));
+                if visibility < 1.0 && !local.is_empty() {
+                    let center =
+                        (local.iter().map(|p| p.0).sum::<f64>() / local.len() as f64, local.iter().map(|p| p.1).sum::<f64>() / local.len() as f64);
+                    for p in &mut local {
+                        p.0 = center.0 + (p.0 - center.0) * visibility;
+                        p.1 = center.1 + (p.1 - center.1) * visibility;
+                    }
+                }
                 let points: Vec<_> = local
                     .iter()
                     .map(|p| (origin.x + right.0 * p.0 * xs + up.0 * p.1 * ys, origin.y + right.1 * p.0 * xs + up.1 * p.1 * ys))
@@ -253,7 +358,20 @@ pub(super) fn actor(
             }
             DrawKind::Ribbon { joints, widths } => {
                 let anchors: Option<Vec<_>> = joints.iter().map(|j| f.cam.project(fig.joints[*j])).collect();
-                let Some(anchors) = anchors else { continue };
+                let Some(mut anchors) = anchors else { continue };
+                if part.style.foreshorten > 0.0 && anchors.len() > 2 {
+                    let physical: f64 = joints.windows(2).map(|j| (fig.joints[j[1]] - fig.joints[j[0]]).length()).sum();
+                    let projected: f64 = anchors.windows(2).map(|p| length((p[1].x - p[0].x, p[1].y - p[0].y))).sum();
+                    let ratio = projected / (physical * anchors[0].scale).max(1e-8);
+                    let blend = ((0.55 - ratio) / 0.25).clamp(0.0, 1.0) * part.style.foreshorten;
+                    let (a, z) = (anchors[0], *anchors.last().unwrap());
+                    let count = anchors.len() - 1;
+                    for (i, p) in anchors.iter_mut().enumerate().skip(1).take(count - 1) {
+                        let u = i as f64 / count as f64;
+                        p.x += (a.x + (z.x - a.x) * u - p.x) * blend;
+                        p.y += (a.y + (z.y - a.y) * u - p.y) * blend;
+                    }
+                }
                 if anchors.iter().any(|p| p.depth - shift <= f.cam.near) {
                     continue;
                 }
@@ -262,18 +380,20 @@ pub(super) fn actor(
                 for (a, p) in anchors.iter().enumerate() {
                     let r = radii[a];
                     let steps = ((r / 0.2).sqrt() * std::f64::consts::PI).ceil().clamp(12.0, 96.0) as usize;
-                    polygons.push(
-                        (0..steps)
-                            .map(|i| {
-                                let t = std::f64::consts::TAU * i as f64 / steps as f64;
-                                (p.x + r * m::cos(t), p.y + r * m::sin(t))
-                            })
-                            .collect(),
-                    );
+                    {
+                        polygons.push(
+                            (0..steps)
+                                .map(|i| {
+                                    let t = std::f64::consts::TAU * i as f64 / steps as f64;
+                                    (p.x + r * m::cos(t), p.y + r * m::sin(t))
+                                })
+                                .collect(),
+                        );
+                    }
                     if a == 0 {
                         continue;
                     }
-                    let prev = &anchors[a - 1];
+                    let prev = anchors[a - 1];
                     let d = (p.x - prev.x, p.y - prev.y);
                     let len = length(d);
                     if len < 1e-8 {
@@ -315,6 +435,7 @@ pub(super) fn actor(
             top.extend(b.out.drain(start..));
         }
     }
+    join_contours(b, actor, fig, ids, first_curve, first_vertex, &top[first_top..]);
     if actor.trails > 0.0 {
         for &j in &model.trails {
             let past: Vec<_> =

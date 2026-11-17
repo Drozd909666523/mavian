@@ -11,7 +11,8 @@ fn projected_contours_morphs_replacements_and_contact_props_match_cpu() {
     for (name, mut shot) in mavian_py::load_file(&path).unwrap() {
         shot.size = (320, 240);
         let tl = shot.timeline();
-        for n in [0, 23, 24, 35, 57, 58, 59, 71] {
+        let frames = if name.ends_with("turn") { vec![0, 24, 48, 72, 96, 120, 144, 168, 191] } else { vec![0, 23, 24, 35, 57, 58, 59, 71] };
+        for n in frames {
             let f = shot.frame(&tl, n);
             let layers = Layers { paint: true, lines: true, ids: false };
             let a = gpu.render(&shot, &f, layers);
