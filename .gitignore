@@ -8,5 +8,7 @@ __pycache__/
 .env.*
 !.env.example
 
-*.md
-!README.md
+/DEVELOPMENT_LOG.md
+/DESCRIPTION.*.md
+/CONTACTS.*.md
+/local
