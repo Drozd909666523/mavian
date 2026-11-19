@@ -912,9 +912,9 @@ pub struct PyProp {
 #[pymethods]
 impl PyProp {
     #[new]
-    #[pyo3(signature = (shape, at = (0.0, 0.0, 0.0), turn = 0.0, name = String::new(), fill = String::new(), shadow = true, boil = false, visual = None))]
+    #[pyo3(signature = (shape, at = (0.0, 0.0, 0.0), turn = 0.0, name = String::new(), fill = String::new(), shadow = true, boil = false, visual = None, handle = None))]
     #[allow(clippy::too_many_arguments)]
-    fn new(shape: &Bound<'_, PyAny>, at: (f64, f64, f64), turn: f64, name: String, fill: String, shadow: bool, boil: bool, visual: Option<&Bound<'_,PyModel>>) -> PyResult<Self> {
+    fn new(shape: &Bound<'_, PyAny>, at: (f64, f64, f64), turn: f64, name: String, fill: String, shadow: bool, boil: bool, visual: Option<&Bound<'_,PyModel>>, handle: Option<(f64, f64, f64)>) -> PyResult<Self> {
         let shape = match shape.cast::<PyBox>() {
             Ok(b) => b.get().shape.clone(),
             Err(_) => shape.cast::<PySphere>().map_err(|_| PyTypeError::new_err("Prop: the shape is Box or Sphere"))?.get().shape.clone(),
@@ -925,7 +925,15 @@ impl PyProp {
         prop.shadow = shadow;
         prop.boil = boil;
         prop.visual=visual.map(|m|Arc::clone(&m.get().model));
-        if prop.visual.as_ref().is_some_and(|m|m.drawing.is_some() || m.parts.is_empty() || m.parts.iter().any(|p|!matches!(p,mavian_rig::Part::Mesh{..}))) {return Err(PyValueError::new_err("Prop visual requires a mesh model"));}
+        if let Some((x, y, z)) = handle {
+            if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() <= 10.0) {return Err(PyValueError::new_err("handle must be finite, within 10 m of the prop"));}
+            prop.handle = Some(Vec3 { x, y, z });
+        }
+        if prop.visual.as_ref().is_some_and(|m| {
+            let drawn = m.drawing.is_some() && m.parts.is_empty();
+            let meshes = m.drawing.is_none() && !m.parts.is_empty() && m.parts.iter().all(|p|matches!(p,mavian_rig::Part::Mesh{..}));
+            !drawn && !meshes
+        }) {return Err(PyValueError::new_err("Prop visual is a mesh model or a drawn model"));}
         Ok(PyProp { prop })
     }
 

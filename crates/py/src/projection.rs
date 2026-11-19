@@ -50,10 +50,10 @@ impl PyProjection {
             if part.name.is_empty() || !names.insert(&part.name) {
                 return Err(error("page part names must be nonempty and unique"));
             }
-            let SpecKind::Contour { keys, morphs, variants, bind } = &part.kind else { unreachable!() };
-            if keys.len() != 1 || keys[0].yaw != 0.0 || keys[0].pitch != 0.0 || !morphs.is_empty() || !variants.is_empty() || part.style.grip {
+            let SpecKind::Contour { keys, morphs, variants, bind, .. } = &part.kind else { unreachable!() };
+            if keys.len() != 1 || keys[0].yaw != 0.0 || keys[0].pitch != 0.0 || !morphs.is_empty() || !variants.is_empty() {
                 return Err(error(format!(
-                    "{}: a page part is one drawing in page coordinates; views, morphs, variants and grip drawings go elsewhere",
+                    "{}: a page part is one drawing in page coordinates; name replacement drawings part@state instead",
                     part.name
                 )));
             }
@@ -119,6 +119,7 @@ impl PyProjection {
             data.set_item("root", &part.style.root)?;
             data.set_item("clip", &part.style.clip)?;
             data.set_item("view", &part.view)?;
+            data.set_item("grip", part.style.grip)?;
             parts.append(data)?;
         }
         svg_module(py)?.getattr("write")?.call1((path, &self.joints, parts, &self.over))?;
@@ -190,37 +191,51 @@ fn compile(pages: &Pages, rig: &Rig, overlays: Option<&Bound<'_, PyDrawing>>) ->
             }
         }
     }
+    let key_from = |page: &PyProjection, part: &Spec, index: usize, name: &str, at: (f64, f64)| -> SpecKey {
+        let bind = PyProjection::bind(part);
+        let origin = page.joints[&bind[0]];
+        let local = |p: Point2| (p.0 - origin.0, p.1 - origin.1);
+        SpecKey {
+            yaw: at.0,
+            pitch: at.1,
+            path: Some(PyProjection::outline(part).map(local)),
+            bones: Some(bind.iter().map(|j| local(page.joints[j])).collect()),
+            order: Some(index as f64),
+            over: page.over.iter().filter(|(a, _)| a == name).map(|(_, b)| b.clone()).collect(),
+        }
+    };
     let mut specs = Vec::new();
-    for name in order {
-        let first = pages.iter().find_map(|(_, p)| p.parts.iter().find(|s| s.name == name)).unwrap();
+    for name in order.iter().filter(|n| !n.contains('@')) {
+        let first = pages.iter().find_map(|(_, p)| p.parts.iter().find(|s| &s.name == name)).unwrap();
         let mut keys = Vec::new();
+        let mut variants: BTreeMap<String, Vec<SpecKey>> = BTreeMap::new();
         for ((yaw, pitch), page) in pages {
-            let Some((index, part)) = page.parts.iter().enumerate().find(|(_, s)| s.name == name) else {
+            for (index, part) in page.parts.iter().enumerate() {
+                let Some(state) = part.name.strip_prefix(name.as_str()).and_then(|r| r.strip_prefix('@')) else { continue };
+                if PyProjection::bind(part) != PyProjection::bind(first) {
+                    return Err(error(format!("{}: a replacement drawing binds the same joints as {name}", part.name)));
+                }
+                variants.entry(state.to_string()).or_default().push(key_from(page, part, index, name, (*yaw, *pitch)));
+            }
+            let Some((index, part)) = page.parts.iter().enumerate().find(|(_, s)| &s.name == name) else {
                 keys.push(SpecKey { yaw: *yaw, pitch: *pitch, path: None, bones: None, order: None, over: Vec::new() });
                 continue;
             };
             if !same_style(first, part) {
                 return Err(error(format!("{name}: binding, layer, fill, line and masks must agree on every page (page yaw {yaw} pitch {pitch})")));
             }
-            let bind = PyProjection::bind(part);
-            let origin = page.joints[&bind[0]];
-            let local = |p: Point2| (p.0 - origin.0, p.1 - origin.1);
-            keys.push(SpecKey {
-                yaw: *yaw,
-                pitch: *pitch,
-                path: Some(PyProjection::outline(part).map(local)),
-                bones: Some(bind.iter().map(|j| local(page.joints[j])).collect()),
-                order: Some(index as f64),
-                over: page.over.iter().filter(|(a, _)| a == &name).map(|(_, b)| b.clone()).collect(),
-            });
+            keys.push(key_from(page, part, index, name, (*yaw, *pitch)));
         }
         let SpecKind::Contour { bind, .. } = &first.kind else { unreachable!() };
         specs.push(Spec {
-            name,
-            kind: SpecKind::Contour { bind: bind.clone(), keys, morphs: BTreeMap::new(), variants: BTreeMap::new() },
+            name: name.clone(),
+            kind: SpecKind::Contour { bind: bind.clone(), keys, morphs: BTreeMap::new(), variants, anchor: None },
             style: first.style.clone(),
             view: first.view.clone(),
         });
+    }
+    if let Some(orphan) = order.iter().filter_map(|n| n.split_once('@')).find(|(base, _)| !order.iter().any(|n| n == base)) {
+        return Err(error(format!("{}@{}: no part named {} to replace", orphan.0, orphan.1, orphan.0)));
     }
     let over = if let Some(overlays) = overlays {
         specs.extend(overlays.get().parts.clone());

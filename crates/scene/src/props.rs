@@ -128,11 +128,14 @@ pub struct Prop {
     pub contacts: Vec<(f64, f64, usize, usize)>,
     /// (from when, segment) — made by actions
     pub motion: Vec<(f64, Motion)>,
+    /// Where a grabbing hand goes, in the prop's frame (a mug's handle);
+    /// none: the middle of the side facing the actor.
+    pub handle: Option<Vec3>,
 }
 
 impl Prop {
     pub fn new(name: &str, shape: Shape, at: Vec3) -> Prop {
-        Prop { name: name.into(), shape, visual:None, at, turn: 0.0, fill: None, shadow: true, boil: false, contacts: Vec::new(), motion: Vec::new() }
+        Prop { name: name.into(), shape, visual:None, at, turn: 0.0, fill: None, shadow: true, boil: false, contacts: Vec::new(), motion: Vec::new(), handle: None }
     }
 
     /// The segment in force at time w.

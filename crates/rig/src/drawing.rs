@@ -211,8 +211,13 @@ pub enum DrawKind {
         keys: Vec<Key>,
         /// Shape channels: targets drawn against the base key, added by weight.
         morphs: BTreeMap<String, VectorPath>,
-        /// Replacement drawings selected on a track; not blended between views.
-        variants: BTreeMap<String, VectorPath>,
+        /// Replacement drawings (hand phases, mouth shapes), each with its own
+        /// views; selected on a track or by interaction state.
+        variants: BTreeMap<String, Vec<Key>>,
+        /// Where the part sits in 3D, relative to its joint in the rest pose,
+        /// when front and side drawings give it; between views the drawing is
+        /// moved to this point's projection instead of sliding linearly.
+        anchor: Option<[f64; 3]>,
     },
     /// Joint-following 2D ribbons, with one half-width in metres per joint.
     Ribbon { joints: Vec<usize>, widths: Vec<f64> },
@@ -251,10 +256,11 @@ struct PreparedKey {
 #[derive(Clone, Debug)]
 struct Prepared {
     closed: bool,
+    anchor: Option<[f64; 3]>,
     keys: Vec<PreparedKey>,
     /// per-sample offsets of each shape channel
     morphs: BTreeMap<String, Vec<Point2>>,
-    variants: BTreeMap<String, (Vec<Point2>, bool)>,
+    variants: BTreeMap<String, Prepared>,
 }
 
 /// A part's outline for one frame, in its first bound joint's view coordinates.
@@ -328,6 +334,59 @@ fn grid_weights(keys: &[(f64, f64)], yaw: f64, pitch: f64) -> Vec<(usize, f64)> 
     out
 }
 
+impl Prepared {
+    fn shape(&self, yaw: f64, pitch: f64, forms: &BTreeMap<String, f64>) -> Option<Shape<'_>> {
+        let grid: Vec<_> = self.keys.iter().map(|k| (k.yaw, k.pitch)).collect();
+        let weights = grid_weights(&grid, yaw, pitch);
+        let present: Vec<_> = weights.iter().filter(|(i, w)| *w > 0.0 && self.keys[*i].samples.is_some()).copied().collect();
+        let total: f64 = present.iter().map(|(_, w)| w).sum();
+        let all: f64 = weights.iter().map(|(_, w)| w).sum();
+        if present.is_empty() || total < 0.5 * all - 1e-9 {
+            return None;
+        }
+        let nearest = present.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).unwrap().0;
+        let key = &self.keys[nearest];
+        let bones: Vec<Point2> = (0..key.bones.len())
+            .map(|b| {
+                present.iter().fold((0.0, 0.0), |acc, (i, w)| {
+                    let p = self.keys[*i].bones[b];
+                    (acc.0 + p.0 * w / total, acc.1 + p.1 * w / total)
+                })
+            })
+            .collect();
+        let views: Vec<(&[Point2], f64)> = present.iter().map(|(i, w)| (self.keys[*i].samples.as_deref().unwrap(), w / total)).collect();
+        let mut points = shape::blend(&views, self.closed);
+        // turning towards a view where it is absent, the part narrows to nothing
+        // across the screen, as a feature turning away does, instead of popping
+        let presence = total / all;
+        if presence < 1.0 - 1e-9 {
+            let squash = ((presence - 0.5) / 0.5).clamp(0.0, 1.0);
+            let c = shape::centroid(&points);
+            for p in &mut points {
+                p.0 = c.0 + (p.0 - c.0) * squash;
+            }
+        }
+        if let Some(a) = self.anchor {
+            let (r, u) = view_basis(yaw, pitch);
+            let want = (a[0] * r[0] + a[1] * r[1] + a[2] * r[2], a[0] * u[0] + a[1] * u[1] + a[2] * u[2]);
+            let have = shape::centroid(&points);
+            for p in &mut points {
+                p.0 += want.0 - have.0;
+                p.1 += want.1 - have.1;
+            }
+        }
+        for (name, delta) in &self.morphs {
+            if let Some(w) = forms.get(name) {
+                for (p, d) in points.iter_mut().zip(delta) {
+                    p.0 += d.0 * w;
+                    p.1 += d.1 * w;
+                }
+            }
+        }
+        Some(Shape { points, closed: self.closed, bones, order: key.order, over: &key.over })
+    }
+}
+
 impl Drawing {
     pub fn new(parts: Vec<DrawPart>, over: Vec<(String, String)>, rig: &Rig) -> Result<Arc<Self>, ModelError> {
         let mut h = StableHasher::new();
@@ -363,38 +422,49 @@ impl Drawing {
     /// absent. Ribbons have no outline here.
     pub fn shape(&self, part: usize, yaw: f64, pitch: f64, forms: &BTreeMap<String, f64>, variant: Option<&str>) -> Option<Shape<'_>> {
         let prepared = self.prepared[part].as_ref()?;
-        let grid: Vec<_> = prepared.keys.iter().map(|k| (k.yaw, k.pitch)).collect();
-        let weights = grid_weights(&grid, yaw, pitch);
-        let present: Vec<_> = weights.iter().filter(|(i, w)| *w > 0.0 && prepared.keys[*i].samples.is_some()).copied().collect();
-        let total: f64 = present.iter().map(|(_, w)| w).sum();
-        let all: f64 = weights.iter().map(|(_, w)| w).sum();
-        if present.is_empty() || total < 0.5 * all - 1e-9 {
-            return None;
+        match variant.and_then(|v| prepared.variants.get(v)) {
+            Some(v) => v.shape(yaw, pitch, &BTreeMap::new()),
+            None => prepared.shape(yaw, pitch, forms),
         }
-        let nearest = present.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).unwrap().0;
-        let key = &prepared.keys[nearest];
-        let bones: Vec<Point2> = (0..key.bones.len())
-            .map(|b| {
-                present.iter().fold((0.0, 0.0), |acc, (i, w)| {
-                    let p = prepared.keys[*i].bones[b];
-                    (acc.0 + p.0 * w / total, acc.1 + p.1 * w / total)
-                })
-            })
-            .collect();
-        if let Some((points, closed)) = variant.and_then(|v| prepared.variants.get(v)) {
-            return Some(Shape { points: points.clone(), closed: *closed, bones, order: key.order, over: &key.over });
+    }
+    /// Does the part have this replacement drawing?
+    pub fn has_variant(&self, part: usize, name: &str) -> bool {
+        matches!(&self.parts[part].kind, DrawKind::Contour { variants, .. } if variants.contains_key(name))
+    }
+    /// Check one set of views; returns whether its outlines are closed.
+    fn validate_keys(&self, what: &str, name: &str, bound: usize, keys: &[Key], filled: bool) -> Result<bool, ModelError> {
+        if keys.is_empty() || keys.iter().all(|k| k.path.is_none()) {
+            return Err(ModelError(format!("{what}: needs at least one drawn view")));
         }
-        let views: Vec<(&[Point2], f64)> = present.iter().map(|(i, w)| (prepared.keys[*i].samples.as_deref().unwrap(), w / total)).collect();
-        let mut points = shape::blend(&views, prepared.closed);
-        for (name, delta) in &prepared.morphs {
-            if let Some(w) = forms.get(name) {
-                for (p, d) in points.iter_mut().zip(delta) {
-                    p.0 += d.0 * w;
-                    p.1 += d.1 * w;
+        let mut grid = BTreeSet::new();
+        let closed = keys.iter().find_map(|k| k.path.as_ref()).unwrap().closed();
+        for k in keys {
+            if !k.yaw.is_finite() || !k.pitch.is_finite() || !(-180.0..=180.0).contains(&k.yaw) || !(-90.0..=90.0).contains(&k.pitch) {
+                return Err(ModelError(format!("{what}: view keys need yaw in [-180,180] and pitch in [-90,90]")));
+            }
+            let yaw = if k.yaw == 180.0 { -180.0 } else { k.yaw };
+            if !grid.insert((yaw.to_bits(), k.pitch.to_bits())) {
+                return Err(ModelError(format!("{what}: two keys at yaw {} pitch {}", k.yaw, k.pitch)));
+            }
+            if let Some(b) = &k.bones
+                && (b.len() != bound || b.iter().any(|p| !finite(*p)))
+            {
+                return Err(ModelError(format!("{what}: key bones must give one finite point per bound joint")));
+            }
+            if !k.order.is_finite() || k.over.iter().any(|n| n == name || self.part(n).is_none()) {
+                return Err(ModelError(format!("{what}: key order must be finite and over rules must name other known parts")));
+            }
+            if let Some(path) = &k.path {
+                path.validate()?;
+                if path.closed() != closed {
+                    return Err(ModelError(format!("{what}: all views must be closed outlines or all open lines")));
                 }
             }
         }
-        Some(Shape { points, closed: prepared.closed, bones, order: key.order, over: &key.over })
+        if filled && !closed {
+            return Err(ModelError(format!("{what}: filled contours must be closed")));
+        }
+        Ok(closed)
     }
     pub fn validate(&self, rig: &Rig) -> Result<(), ModelError> {
         let mut names = BTreeSet::new();
@@ -433,7 +503,10 @@ impl Drawing {
                 }
             }
             match &p.kind {
-                DrawKind::Contour { bind, view, keys, morphs, variants } => {
+                DrawKind::Contour { bind, view, keys, morphs, variants, anchor } => {
+                    if anchor.is_some_and(|a| a.iter().any(|v| !v.is_finite() || v.abs() > 100.0)) {
+                        return Err(ModelError(format!("{what}: a 3D anchor must be finite")));
+                    }
                     if bind.is_empty() || bind.len() > 64 || bind.iter().chain([view]).any(|j| *j >= rig.len()) {
                         return Err(ModelError(format!("{what}: bind 1..64 joints of the rig")));
                     }
@@ -443,45 +516,21 @@ impl Drawing {
                     if p.style.grip && bind.len() != 1 {
                         return Err(ModelError(format!("{what}: a grip drawing binds exactly one joint")));
                     }
-                    if keys.is_empty() || keys.iter().all(|k| k.path.is_none()) {
-                        return Err(ModelError(format!("{what}: needs at least one drawn view")));
-                    }
-                    let mut grid = BTreeSet::new();
-                    let closed = keys.iter().find_map(|k| k.path.as_ref()).unwrap().closed();
-                    for k in keys {
-                        if !k.yaw.is_finite() || !k.pitch.is_finite() || !(-180.0..=180.0).contains(&k.yaw) || !(-90.0..=90.0).contains(&k.pitch) {
-                            return Err(ModelError(format!("{what}: view keys need yaw in [-180,180] and pitch in [-90,90]")));
-                        }
-                        let yaw = if k.yaw == 180.0 { -180.0 } else { k.yaw };
-                        if !grid.insert((yaw.to_bits(), k.pitch.to_bits())) {
-                            return Err(ModelError(format!("{what}: two keys at yaw {} pitch {}", k.yaw, k.pitch)));
-                        }
-                        if let Some(b) = &k.bones
-                            && (b.len() != bind.len() || b.iter().any(|p| !finite(*p)))
-                        {
-                            return Err(ModelError(format!("{what}: key bones must give one finite point per bound joint")));
-                        }
-                        if !k.order.is_finite() || k.over.iter().any(|n| n == &p.name || self.part(n).is_none()) {
-                            return Err(ModelError(format!("{what}: key order must be finite and over rules must name other known parts")));
-                        }
-                        if let Some(path) = &k.path {
-                            path.validate()?;
-                            if path.closed() != closed {
-                                return Err(ModelError(format!("{what}: all views must be closed outlines or all open lines")));
-                            }
-                        }
-                    }
-                    for (name, target) in morphs.iter().chain(variants) {
+                    let closed = self.validate_keys(what, &p.name, bind.len(), keys, p.style.fill.is_some())?;
+                    for (name, views) in variants {
                         if name.is_empty() || name == "default" {
-                            return Err(ModelError(format!("{what}: state/channel names must be nonempty and cannot be 'default'")));
+                            return Err(ModelError(format!("{what}: state names must be nonempty and cannot be 'default'")));
+                        }
+                        self.validate_keys(&format!("{what} '{name}'"), &p.name, bind.len(), views, p.style.fill.is_some())?;
+                    }
+                    for (name, target) in morphs {
+                        if name.is_empty() || name == "default" {
+                            return Err(ModelError(format!("{what}: channel names must be nonempty and cannot be 'default'")));
                         }
                         target.validate()?;
-                    }
-                    if morphs.values().any(|t| t.closed() != closed) {
-                        return Err(ModelError(format!("{what}: a morph target must be closed exactly when the part is")));
-                    }
-                    if p.style.fill.is_some() && (!closed || variants.values().any(|t| !t.closed())) {
-                        return Err(ModelError(format!("{what}: filled contours must be closed")));
+                        if target.closed() != closed {
+                            return Err(ModelError(format!("{what}: a morph target must be closed exactly when the part is")));
+                        }
                     }
                 }
                 DrawKind::Ribbon { joints, widths } => {
@@ -507,7 +556,7 @@ impl Drawing {
 
 /// Resample every view of a contour part to corresponding samples.
 fn prepare(part: &DrawPart, rig: &Rig) -> Result<Option<Prepared>, ModelError> {
-    let DrawKind::Contour { bind, view, keys, morphs, variants } = &part.kind else { return Ok(None) };
+    let DrawKind::Contour { bind, view, keys, morphs, variants, anchor } = &part.kind else { return Ok(None) };
     let rest = rig.pose().build().map_err(|e| ModelError(e.0))?;
     let (joints, rots) = rig.fk(&rest, 0.0, 1.0);
     let rest_bones = |yaw: f64, pitch: f64| -> Vec<Point2> {
@@ -522,6 +571,32 @@ fn prepare(part: &DrawPart, rig: &Rig) -> Result<Option<Prepared>, ModelError> {
             })
             .collect()
     };
+    let mut prepared = prepare_views(&part.name, keys, morphs, &rest_bones)?;
+    // A single-joint part drawn from the front and from a side has a 3D
+    // position, as joints do: across from the front, depth from the side. Between
+    // views its drawing moves along that point's true projection. A chain places
+    // its drawing by its bones instead.
+    let centre = |yaw: f64| {
+        keys.iter().find(|k| k.yaw == yaw && k.pitch == 0.0).and_then(|k| k.path.as_ref()).map(|p| shape::centroid(&p.flatten(0.001)))
+    };
+    let derived = match (centre(0.0), centre(90.0), centre(-90.0)) {
+        (Some(f), Some(r), _) => Some([f.0, f.1, -r.0]),
+        (Some(f), None, Some(l)) => Some([f.0, f.1, l.0]),
+        _ => None,
+    };
+    prepared.anchor = if bind.len() == 1 { anchor.or(derived) } else { None };
+    for (name, views) in variants {
+        prepared.variants.insert(name.clone(), prepare_views(&format!("{} '{name}'", part.name), views, &BTreeMap::new(), &rest_bones)?);
+    }
+    Ok(Some(prepared))
+}
+
+fn prepare_views(
+    what: &str,
+    keys: &[Key],
+    morphs: &BTreeMap<String, VectorPath>,
+    rest_bones: &dyn Fn(f64, f64) -> Vec<Point2>,
+) -> Result<Prepared, ModelError> {
     let drawn: Vec<(usize, &VectorPath)> = keys.iter().enumerate().filter_map(|(i, k)| k.path.as_ref().map(|p| (i, p))).collect();
     let base_index = drawn.iter().find(|(i, _)| keys[*i].yaw == 0.0 && keys[*i].pitch == 0.0).unwrap_or(&drawn[0]).0;
     let base_path = keys[base_index].path.as_ref().unwrap();
@@ -532,7 +607,7 @@ fn prepare(part: &DrawPart, rig: &Rig) -> Result<Option<Prepared>, ModelError> {
     let order: Vec<String> = order.into_iter().map(|(_, n)| n).collect();
     let section = |label: String, p: &VectorPath| -> Result<shape::Sections, ModelError> {
         let o = shape::orient(outline(p), &base, p.marks(), &order);
-        shape::sections(&o, p.marks(), &order, &format!("{}: {label}", part.name))
+        shape::sections(&o, p.marks(), &order, &format!("{what}: {label}"))
     };
     let mut views = Vec::new();
     for (i, path) in &drawn {
@@ -548,11 +623,18 @@ fn prepare(part: &DrawPart, rig: &Rig) -> Result<Option<Prepared>, ModelError> {
         samples.insert(*i, s.sample(&counts));
     }
     let base_samples = samples[&base_index].clone();
+    if order.is_empty() && base_path.closed() {
+        // no marks: turn each view's start to its best match with the base view
+        for (i, s) in samples.iter_mut() {
+            if *i != base_index {
+                shape::align(s, &base_samples);
+            }
+        }
+    }
     let morphs = targets
         .iter()
         .map(|(name, s)| (name.clone(), s.sample(&counts).iter().zip(&base_samples).map(|(t, b)| (t.0 - b.0, t.1 - b.1)).collect()))
         .collect();
-    let variants = variants.iter().map(|(n, p)| (n.clone(), (p.flatten(0.0005), p.closed()))).collect();
     let keys = keys
         .iter()
         .enumerate()
@@ -565,7 +647,7 @@ fn prepare(part: &DrawPart, rig: &Rig) -> Result<Option<Prepared>, ModelError> {
             over: k.over.clone(),
         })
         .collect();
-    Ok(Some(Prepared { closed: base_path.closed(), keys, morphs, variants }))
+    Ok(Prepared { closed: base_path.closed(), anchor: None, keys, morphs, variants: BTreeMap::new() })
 }
 
 #[cfg(test)]

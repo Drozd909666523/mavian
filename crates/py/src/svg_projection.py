@@ -337,6 +337,10 @@ def load(filename):
             for attribute in ("root", "clip"):
                 if node.get("data-"+attribute) is not None:
                     options[attribute] = node.get("data-"+attribute)
+            if node.get("data-grip") is not None:
+                if node.get("data-grip") not in ("true", "false"):
+                    raise ValueError(f"{name}: data-grip must be true or false")
+                options["grip"] = node.get("data-grip") == "true"
             for attribute in ("layer", "view"):
                 if attribute in labels:
                     options[attribute] = labels[attribute]
@@ -397,6 +401,8 @@ def write(filename, joints, parts, over):
             attributes["data-depth"] = repr(part["depth"])
         if token in ("paper", "ink"):
             attributes["data-fill"] = token
+        if part["grip"]:
+            attributes["data-grip"] = "true"
         for key in ("layer", "root", "clip", "view"):
             if part[key] is not None:
                 attributes["data-"+key] = part[key]

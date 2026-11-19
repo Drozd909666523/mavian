@@ -58,14 +58,13 @@ fn inside(p: Point2, triangles: &[[P; 3]]) -> bool {
 }
 pub(super) fn apply(
     b: &mut Builder,
-    actor: &mavian_scene::Actor,
+    drawing: &mavian_rig::Drawing,
     ids: &[Vec<u32>],
     first_vertex: usize,
     first_curve: usize,
     top: &mut Vec<Vertex>,
     first_top: usize,
 ) {
-    let drawing = actor.model.drawing.as_ref().unwrap();
     let cam = b.cam;
     let mut raw = BTreeMap::<u32, Vec<[P; 3]>>::new();
     for t in b.out[first_vertex..].as_chunks::<3>().0.iter().chain(top[first_top..].as_chunks::<3>().0) {
@@ -81,7 +80,30 @@ pub(super) fn apply(
         }
     }
     let specs: BTreeMap<_, _> = drawing.parts().iter().enumerate().map(|(i, p)| (ids[i][0], &p.style)).collect();
-    let masks = |name: &str| raw.get(&ids[drawing.part(name).unwrap()][0]).map(Vec::as_slice).unwrap_or(&[]);
+    // A mask that is itself clipped (an iris in an eye clipped to the head)
+    // masks with what remains of it: resolve clips along their chains first.
+    let mut shapes = raw.clone();
+    for _ in 0..4 {
+        let mut next = shapes.clone();
+        for (i, part) in drawing.parts().iter().enumerate() {
+            let Some(name) = &part.style.clip else { continue };
+            let mask = shapes.get(&ids[drawing.part(name).unwrap()][0]).cloned().unwrap_or_default();
+            let own = raw.get(&ids[i][0]).cloned().unwrap_or_default();
+            let clipped: Vec<[P; 3]> = own
+                .into_iter()
+                .flat_map(|t| {
+                    let poly = t.to_vec();
+                    mask.iter().filter(|m| overlaps(&poly, *m)).map(|m| intersection(poly.clone(), m)).collect::<Vec<_>>()
+                })
+                .filter(|p| p.len() >= 3)
+                .flat_map(|p| (1..p.len() - 1).map(move |k| [p[0], p[k], p[k + 1]]).collect::<Vec<_>>())
+                .filter(|t| area(t).abs() > 1e-7)
+                .collect();
+            next.insert(ids[i][0], clipped);
+        }
+        shapes = next;
+    }
+    let masks = |name: &str| shapes.get(&ids[drawing.part(name).unwrap()][0]).map(Vec::as_slice).unwrap_or(&[]);
     let convert = |vertices: Vec<Vertex>| {
         let mut out = Vec::new();
         for t in vertices.as_chunks::<3>().0 {

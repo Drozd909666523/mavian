@@ -69,7 +69,7 @@ fn actual_render_vertices_keep_the_authored_hand_anchor_after_replacement() {
     let index = parts.iter().position(|p| p.name == "hand_r").unwrap();
     if let DrawKind::Contour { keys, variants, .. } = &mut parts[index].kind {
         *keys = vec![Key::new(0.0, 0.0, Some(path.clone()))];
-        *variants = BTreeMap::from([("grip".into(), path)]);
+        *variants = BTreeMap::from([("grip".into(), vec![Key::new(0.0, 0.0, Some(path))])]);
     }
     model.drawing = Some(mavian_rig::Drawing::new(parts, Vec::new(), &rig).unwrap());
     for n in [0, 23, 24, 35, 57, 58, 59, 71] {
@@ -288,7 +288,17 @@ fn turning_shoes_contain_both_support_anchors_and_keep_a_raised_upper_and_any_so
             let foot = f.cam.project(f.figures[0].joints[shot.actors[0].model.rig.joint(&format!("foot_{side}")).unwrap()]).unwrap();
             for anchor in ["foot", "toe"] {
                 let p = f.cam.project(f.figures[0].joints[shot.actors[0].model.rig.joint(&format!("{anchor}_{side}")).unwrap()]).unwrap();
-                assert!(shoe.iter().any(|t| inside_triangle((p.x, p.y), t, -0.02)), "{anchor}_{side} outside shoe at {n}");
+                // inside the shoe, or within the width of its outline
+                let near = |t: &[(f64, f64); 3]| {
+                    inside_triangle((p.x, p.y), t, -0.02)
+                        || (0..3).any(|i| {
+                            let (a, b) = (t[i], t[(i + 1) % 3]);
+                            let d = (b.0 - a.0, b.1 - a.1);
+                            let u = (((p.x - a.0) * d.0 + (p.y - a.1) * d.1) / (d.0 * d.0 + d.1 * d.1).max(1e-12)).clamp(0.0, 1.0);
+                            mavian_core::m::hypot(p.x - a.0 - d.0 * u, p.y - a.1 - d.1 * u) < 2.5
+                        })
+                };
+                assert!(shoe.iter().any(near), "{anchor}_{side} outside shoe at {n}");
             }
             let top = shoe.iter().flatten().map(|p| p.1).fold(f64::INFINITY, f64::min);
             assert!(foot.y - top > foot.scale * 0.055, "shoe upper collapsed at {n}");

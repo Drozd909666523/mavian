@@ -3,9 +3,11 @@
 //! An artist draws each view freely: any number of nodes, any curve types. Named
 //! marks on the outline say which places correspond between views. Between two
 //! marks the outline is resampled uniformly by arc length, with the same number of
-//! samples in every view. Blending then works on edge directions and lengths
-//! (an intrinsic blend), not on point positions, so a shape turning between two
-//! views does not shrink or collapse halfway.
+//! samples in every view; without marks, each view's start is turned to best match
+//! the base view. Corresponding samples then blend linearly. Turning a solid
+//! between two views moves each of its points linearly in the projected cosine
+//! and sine, so with good correspondence a linear blend stays close to the true
+//! silhouette; outlines collapse only when correspondence is wrong.
 use crate::{ModelError, Point2};
 use mavian_core::m;
 
@@ -236,123 +238,59 @@ pub(crate) fn counts(views: &[Sections]) -> Vec<usize> {
     counts
 }
 
-fn wrap(a: f64) -> f64 {
-    (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
-}
-
-/// Edge directions (unwrapped along the outline) and lengths.
-fn intrinsic(points: &[Point2], closed: bool) -> (Vec<f64>, Vec<f64>) {
-    let n = points.len();
-    let edges = if closed { n } else { n - 1 };
-    let mut angles = Vec::with_capacity(edges);
-    let mut lengths = Vec::with_capacity(edges);
-    let mut last: Option<f64> = None;
-    for i in 0..edges {
-        let d = sub(points[(i + 1) % n], points[i]);
-        let l = length(d);
-        let a = if l > 1e-12 { m::atan2(d.1, d.0) } else { last.unwrap_or(0.0) };
-        let a = match last {
-            Some(prev) => prev + wrap(a - prev),
-            None => a,
-        };
-        angles.push(a);
-        lengths.push(l);
-        last = Some(a);
-    }
-    (angles, lengths)
-}
-
-/// Blend corresponding samples by edge direction and length. Weights must be
-/// positive and sum to one. The result keeps the weighted centroid.
-pub fn blend(views: &[(&[Point2], f64)], closed: bool) -> Vec<Point2> {
+/// Blend corresponding samples linearly. Weights must be positive and sum to one.
+pub fn blend(views: &[(&[Point2], f64)], _closed: bool) -> Vec<Point2> {
     if views.len() == 1 {
         return views[0].0.to_vec();
     }
     let n = views[0].0.len();
-    if n < 2 {
-        return views[0].0.to_vec();
+    (0..n).map(|i| views.iter().fold((0.0, 0.0), |a, (v, w)| (a.0 + v[i].0 * w, a.1 + v[i].1 * w))).collect()
+}
+
+/// Turn a closed outline's samples so its start best matches the base view's,
+/// comparing shapes about their centroids.
+pub(crate) fn align(samples: &mut [Point2], base: &[Point2]) {
+    let n = samples.len();
+    if n != base.len() || n < 3 {
+        return;
     }
-    let parts: Vec<_> = views.iter().map(|(p, _)| intrinsic(p, closed)).collect();
-    let edges = parts[0].0.len();
-    let mut angles = vec![0.0; edges];
-    let mut lengths = vec![0.0; edges];
-    for ((a, l), (_, w)) in parts.iter().zip(views) {
-        // keep each view's first edge within half a turn of the first view's
-        let offset = parts[0].0[0] + wrap(a[0] - parts[0].0[0]) - a[0];
-        for i in 0..edges {
-            angles[i] += w * (a[i] + offset);
-            lengths[i] += w * l[i];
-        }
-    }
-    let mut points = Vec::with_capacity(n);
-    let mut p = (0.0, 0.0);
-    let mut cumulative = Vec::with_capacity(n);
-    let mut s = 0.0;
-    for i in 0..n {
-        points.push(p);
-        cumulative.push(s);
-        if i < edges {
-            let (sn, cs) = m::sin_cos(angles[i]);
-            p = (p.0 + lengths[i] * cs, p.1 + lengths[i] * sn);
-            s += lengths[i];
-        }
-    }
-    // a closed outline must end where it began: spread the miss along the
-    // arc length. An open line keeps its blended shape, chord included.
-    if closed && s > 0.0 {
-        for (q, c) in points.iter_mut().zip(&cumulative) {
-            q.0 -= p.0 * c / s;
-            q.1 -= p.1 * c / s;
-        }
-    }
-    let want = views.iter().fold((0.0, 0.0), |acc, (v, w)| {
-        let c = centroid(v);
-        (acc.0 + w * c.0, acc.1 + w * c.1)
-    });
-    let have = centroid(&points);
-    for q in &mut points {
-        q.0 += want.0 - have.0;
-        q.1 += want.1 - have.1;
-    }
-    points
+    let (c, cb) = (centroid(samples), centroid(base));
+    let step = (n / 64).max(1);
+    let cost = |shift: usize| -> f64 {
+        (0..n).step_by(step).map(|i| {
+            let p = samples[(i + shift) % n];
+            let q = base[i];
+            let d = ((p.0 - c.0) - (q.0 - cb.0), (p.1 - c.1) - (q.1 - cb.1));
+            d.0 * d.0 + d.1 * d.1
+        }).sum()
+    };
+    let best = (0..n).min_by(|a, b| cost(*a).total_cmp(&cost(*b))).unwrap_or(0);
+    samples.rotate_left(best);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn square(r: f64, turn: f64) -> Vec<Point2> {
-        let (s, c) = m::sin_cos(turn);
-        let raw: Vec<Point2> = [(-r, -r), (r, -r), (r, r), (-r, r)].iter().map(|p| (p.0 * c - p.1 * s, p.0 * s + p.1 * c)).collect();
+    fn square(r: f64, start: usize) -> Vec<Point2> {
+        let raw: Vec<Point2> = [(-r, -r), (r, -r), (r, r), (-r, r)].iter().cycle().skip(start).take(4).copied().collect();
         let o = Outline::new(raw, true);
-        let sec = Sections { outline: o, starts: vec![0.0] };
-        sec.sample(&[64])
+        Sections { outline: o, starts: vec![0.0] }.sample(&[64])
     }
     #[test]
-    fn blending_a_turning_shape_keeps_its_size() {
-        let a = square(1.0, 0.0);
-        let b = square(1.0, std::f64::consts::FRAC_PI_2 * 0.9);
-        let mid = blend(&[(&a, 0.5), (&b, 0.5)], true);
-        let area = signed_area(&mid).abs();
-        // a point lerp of the same two squares loses about a third of the area
-        assert!((area - 4.0).abs() < 0.05, "area {area}");
-    }
-    #[test]
-    fn one_view_or_equal_views_come_back_unchanged() {
-        let a = square(0.5, 0.3);
+    fn linear_blend_reproduces_its_views_and_moves_points_straight() {
+        let a = square(0.5, 0);
+        let b = square(1.0, 0);
         assert_eq!(blend(&[(&a, 1.0)], true), a);
-        let same = blend(&[(&a, 0.25), (&a, 0.75)], true);
-        assert!(same.iter().zip(&a).all(|(p, q)| length(sub(*p, *q)) < 1e-9));
+        let mid = blend(&[(&a, 0.5), (&b, 0.5)], true);
+        assert!((signed_area(&mid).abs() - 0.5625 * 4.0).abs() < 1e-9);
     }
     #[test]
-    fn open_lines_turn_without_shortening() {
-        let a: Vec<Point2> = (0..=10).map(|i| (i as f64 * 0.1, 0.0)).collect();
-        let b: Vec<Point2> = (0..=10).map(|i| (0.0, i as f64 * 0.1)).collect();
-        let mid = blend(&[(&a, 0.5), (&b, 0.5)], false);
-        // a point lerp would give a 0.71 long diagonal
-        let chord = sub(mid[10], mid[0]);
-        assert!((length(chord) - 1.0).abs() < 1e-9 && (chord.0 - chord.1).abs() < 1e-9);
-        let c = centroid(&mid);
-        assert!((c.0 - 0.25).abs() < 1e-9 && (c.1 - 0.25).abs() < 1e-9);
+    fn a_view_started_elsewhere_is_turned_to_match_before_blending() {
+        let base = square(0.5, 0);
+        let mut other = square(0.5, 2);
+        align(&mut other, &base);
+        let mid = blend(&[(&base, 0.5), (&other, 0.5)], true);
+        assert!((signed_area(&mid).abs() - 1.0).abs() < 1e-6, "{}", signed_area(&mid));
     }
     #[test]
     fn marks_split_outlines_into_corresponding_sections() {

@@ -103,7 +103,10 @@ pub(crate) fn grab(shot: &mut Shot, action: &Action) -> Result<(), String> {
     // Resolve the unbound prop before introducing a dependency on this hand.
     let (pos, rot) = shot.prop_rest(prop, t);
     let (n, _) = actions::facing_side(pos, &rot, actions::root_at(a, t));
-    let point = pos + rot * surface(a, hand, &shot.props[prop].shape, n, height, shot.style.line);
+    let point = match shot.props[prop].handle {
+        Some(handle) => pos + rot * handle,
+        None => pos + rot * surface(a, hand, &shot.props[prop].shape, n, height, shot.style.line),
+    };
     let busy = if shot.props[prop].segment(t).and_then(owner).is_some() {
         Some(GrabStatus::PropBusy)
     } else if shot.props.iter().any(|p| p.segment(t).and_then(owner) == Some((actor, hand))) {

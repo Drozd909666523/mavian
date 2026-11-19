@@ -169,7 +169,9 @@ impl Shot {
         for p in &self.props {
             if let Some(m)=&p.visual {
                 m.validate()?;
-                if m.drawing.is_some() || m.parts.is_empty() || m.parts.iter().any(|p|!matches!(p,mavian_rig::Part::Mesh{..})) {return Err(ShotError("prop visual models require mesh parts".into()));}
+                let drawn = m.drawing.is_some() && m.parts.is_empty();
+                let meshes = m.drawing.is_none() && !m.parts.is_empty() && m.parts.iter().all(|p|matches!(p,mavian_rig::Part::Mesh{..}));
+                if !drawn && !meshes {return Err(ShotError("a prop visual is either mesh parts or a drawing".into()));}
             }
         }
         for a in &self.actors {

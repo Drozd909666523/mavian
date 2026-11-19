@@ -108,62 +108,25 @@ def nose(k, u, y):
 
 def shoe_shape(side=0, sole=False):
     """Eye-level views: front/back (side 0) or a profile (side -1 left, 1 right).
-    Marks name the toe and heel ends so every view corresponds."""
+    Marks name the same places in every view: the shaft's top and the sole's
+    lowest point (marks that mean different things in two views pull the
+    outline out of shape between them)."""
     points = [(.058, .015), (.054, .050), (.034, .073), (0, .080), (-.034, .073), (-.054, .050),
               (-.058, .015), (-.054, -.035), (-.035, -.065), (0, -.075), (.035, -.065), (.054, -.035)]
-    toe, heel = 9, 3
+    top, bottom = 3, 9   # the shaft's top and the sole's lowest point, in every view
     if side:
         points = [(.195, .007), (.180, .038), (.115, .052), (.015, .075), (-.035, .068), (-.047, .044),
                   (-.050, .008), (-.048, -.026), (-.015, -.032), (.070, -.034), (.155, -.032), (.189, -.020)]
-        toe, heel = 0, 6
         if side > 0:
-            points = mirror(points, 6)
-            toe, heel = heel, toe  # mirroring reverses the point order
+            points = mirror(points, 6)   # keeps indices 3 and 9 in place
     if sole:
         lean = -side*.065
         points = [(lean+(x-lean)*.82, (y+.035)*.16-.023) for x, y in points]
-    return smooth_outline(points).mark("toe", points[toe]).mark("heel", points[heel])
-
-
-def shoe_above(yaw, pitch):
-    """A view from above, projected from a rough shoe solid: toe box plus ankle."""
-    a, p = radians(yaw), radians(pitch)
-    right = (cos(a), 0, -sin(a))
-    up = (-sin(a)*sin(p), cos(p), -cos(a)*sin(p))
-    cloud = []
-    for i in range(16):
-        for k in range(1, 8):
-            t, v = tau*i/16, tau*k/16
-            for (cx, cy, cz), (rx, ry, rz) in (((0, -.005, .07), (.058, .038, .125)), ((0, .015, -.01), (.056, .065, .045))):
-                cloud.append((cx+rx*cos(t)*sin(v), cy+ry*cos(v), cz+rz*sin(t)*sin(v)))
-    flat = [(sum(q*r for q, r in zip(c, right)), sum(q*u for q, u in zip(c, up))) for c in cloud]
-    hull = convex_hull(flat)
-    tip = (sum(q*r for q, r in zip((0, -.01, .195), right)), sum(q*u for q, u in zip((0, -.01, .195), up)))
-    back = (sum(q*r for q, r in zip((0, .02, -.055), right)), sum(q*u for q, u in zip((0, .02, -.055), up)))
-    return Path.polygon(hull).mark("toe", tip).mark("heel", back)
-
-
-def convex_hull(points):
-    points = sorted(set(points))
-    def half(seq):
-        out = []
-        for q in seq:
-            while len(out) >= 2 and (out[-1][0]-out[-2][0])*(q[1]-out[-2][1]) - (out[-1][1]-out[-2][1])*(q[0]-out[-2][0]) <= 0:
-                out.pop()
-            out.append(q)
-        return out
-    lower, upper = half(points), half(reversed(points))
-    return lower[:-1] + upper[:-1]
+    return smooth_outline(points).mark("top", points[top]).mark("bottom", points[bottom])
 
 
 def shoe_views(sole=False):
     views = sides(shoe_shape(sole=sole), shoe_shape(1, sole), shoe_shape(sole=sole), shoe_shape(-1, sole))
-    if sole:
-        # a sole on the ground hides once the camera looks down on it
-        views.update({(yaw, 25): None for yaw in (0, 90, -180, -90)})
-    else:
-        # seen from above the toe drops below the ankle
-        views.update({(yaw, 40): shoe_above(yaw, 40) for yaw in (0, 90, -180, -90)})
     return views
 
 
@@ -259,7 +222,9 @@ def flat():
 
 def turn():
     hero = Actor(MODEL, facing=keys({0: 0, 2: 90, 4: 180, 6: 270, 8: 360}, ease="linear"))
-    return Shot(actors=[hero], camera=Watch(pos=(0, 1.45, 4.1), target=(0, 1.0, 0), fov=36),
+    # a low camera: these shoes are drawn at eye level only (Kai's boots ride a
+    # knee-ankle-toe chain and the mug has views from above, for higher cameras)
+    return Shot(actors=[hero], camera=Watch(pos=(0, 0.6, 4.4), target=(0, 0.92, 0), fov=36),
                 fps=24, length=8, size=(960, 720), draw_on=1, ground=Ground(grid=False),
                 style=Style(line=.016, boil=0, pressure=0, ink=INK))
 

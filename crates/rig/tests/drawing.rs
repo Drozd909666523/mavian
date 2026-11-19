@@ -9,7 +9,7 @@ fn square(r: f64) -> VectorPath {
 fn part(keys: Vec<Key>) -> DrawPart {
     DrawPart {
         name: "box".into(),
-        kind: DrawKind::Contour { bind: vec![0], view: 0, keys, morphs: BTreeMap::new(), variants: BTreeMap::new() },
+        kind: DrawKind::Contour { bind: vec![0], view: 0, keys, morphs: BTreeMap::new(), variants: BTreeMap::new(), anchor: None },
         style: DrawStyle::default(),
     }
 }
@@ -53,9 +53,9 @@ fn marks_decide_correspondence_and_must_keep_their_order() {
     let a = VectorPath::with_marks(a.commands().to_vec(), vec![("top".into(), (0.0, 0.5)), ("bottom".into(), (0.0, -0.5))]).unwrap();
     let b = VectorPath::with_marks(square(0.5).commands().to_vec(), vec![("top".into(), (0.5, 0.0)), ("bottom".into(), (-0.5, 0.0))]).unwrap();
     let d = Drawing::new(vec![part(vec![Key::new(0.0, 0.0, Some(a.clone())), Key::new(90.0, 0.0, Some(b))])], Vec::new(), &rig()).unwrap();
-    // the marked top swings a quarter turn: halfway it points at 45 degrees and the square keeps its size
+    // the marked place moves straight from where one view has it to where the other has it
     let s = d.shape(0, 45.0, 0.0, &BTreeMap::new(), None).unwrap();
-    assert!((area(&s.points) - 1.0).abs() < 0.03);
+    assert!(s.points.iter().any(|p| (p.0 - 0.25).abs() < 1e-6 && (p.1 - 0.25).abs() < 1e-6));
     let missing = VectorPath::new(square(0.5).commands().to_vec()).unwrap();
     let err = Drawing::new(vec![part(vec![Key::new(0.0, 0.0, Some(a.clone())), Key::new(90.0, 0.0, Some(missing))])], Vec::new(), &rig());
     assert!(err.unwrap_err().0.contains("marks"));
@@ -103,7 +103,7 @@ fn morphs_add_by_weight_and_replacements_swap_the_drawing() {
     let mut p = part(vec![Key::new(0.0, 0.0, Some(square(0.5)))]);
     if let DrawKind::Contour { morphs, variants, .. } = &mut p.kind {
         morphs.insert("grow".into(), square(1.0));
-        variants.insert("dot".into(), square(0.05));
+        variants.insert("dot".into(), vec![Key::new(0.0, 0.0, Some(square(0.05)))]);
     }
     let d = Drawing::new(vec![p], Vec::new(), &rig()).unwrap();
     let grown = d.shape(0, 0.0, 0.0, &BTreeMap::from([("grow".to_string(), 0.5)]), None).unwrap();

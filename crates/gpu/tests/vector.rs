@@ -7,12 +7,12 @@ fn projected_contours_morphs_replacements_and_contact_props_match_cpu() {
         return;
     };
     let cpu = mavian_cpu::Cpu::new();
-    for file in ["vector.py", "projections.py"] {
+    for file in ["vector.py", "kai.py"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shots").join(file);
         for (name, mut shot) in mavian_py::load_file(&path).unwrap() {
             shot.size = (320, 240);
             let tl = shot.timeline();
-            let frames = if name.ends_with("turn") || name == "projections" {
+            let frames = if name.ends_with("turn") || name.ends_with("turn8") || name == "kai" {
                 vec![0, 24, 48, 72, 96, 120, 144, 168, 191]
             } else {
                 vec![0, 23, 24, 35, 57, 58, 59, 71]

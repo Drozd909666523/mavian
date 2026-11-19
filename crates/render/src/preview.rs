@@ -14,7 +14,7 @@ use std::fmt::Write;
 
 /// Drawing version: bump on any edit that changes the picture, otherwise
 /// the cache will serve old frames.
-pub const VERSION: &str = "preview-18";
+pub const VERSION: &str = "preview-27";
 
 /// bone subdivision step, world units
 const STEP: f64 = 0.05;
@@ -494,6 +494,9 @@ pub fn frame_key(shot: &Shot, f: &FrameState) -> Fingerprint {
             }
         }
         h.add(&format!("{:?}{:?}{:?}",actor.model.drawing,actor.art.forms_at(f.w),actor.art.variants_at(f.w)));
+        // hand phases follow which grabs and pushes are moving a hand now
+        let moving: Vec<_> = actor.auto_contacts.iter().filter(|c| c.weight_at(f.w) > 0.0).map(|c| c.chain).collect();
+        h.add(&format!("{moving:?}"));
         h.add(&actor.face).f64(actor.face_trust).f64(actor.blink.at(f.w));
         // speed lines come from where the joints were a moment ago
         h.f64(actor.trails);
@@ -511,7 +514,8 @@ pub fn frame_key(shot: &Shot, f: &FrameState) -> Fingerprint {
         let (pos, rot) = shot.prop_rest(i, f.w);
         if let Some(m) = &p.visual {
             h.u64(1).add(&format!(
-                "{:?}{:?}{:?}{:?}{:?}",
+                "{:?}{:?}{:?}{:?}{:?}{:?}",
+                m.drawing,
                 m.parts,
                 m.rig.joints(),
                 m.pose(&m.rest),
@@ -522,7 +526,7 @@ pub fn frame_key(shot: &Shot, f: &FrameState) -> Fingerprint {
             h.u64(0);
         }
         h.add(&p.boil)
-            .add(&format!("{:?}", p.contacts))
+            .add(&format!("{:?}{:?}", p.contacts, p.segment(f.w)))
             .add(&p.name)
             .add(&format!("{:?}", p.shape))
             .add(&p.fill.clone().unwrap_or_default())

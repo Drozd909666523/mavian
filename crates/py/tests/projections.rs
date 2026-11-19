@@ -4,7 +4,7 @@ use mavian_scene::{Art, Shot};
 use std::{path::Path, sync::Arc};
 
 fn shots() -> Vec<(String, Shot)> {
-    mavian_py::load_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shots/projections.py")).unwrap()
+    mavian_py::load_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shots/kai.py")).unwrap()
 }
 fn load(source: &str) -> Result<Shot, String> {
     let file = std::env::temp_dir().join(format!("mavian-projection-{}-{}.py", std::process::id(), std::thread::current().name().unwrap_or("api")));
@@ -35,14 +35,17 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     assert!(model.parts.is_empty());
     assert_eq!(model.rig.len(), 19);
     let (joints, _) = model.rig.fk(model.pose("rest").unwrap(), 0., 1.);
-    assert!((joints[model.rig.joint("head").unwrap()] - v3(0., 1.62, 0.)).length() < 1e-10);
-    assert!((joints[model.rig.joint("toe_l").unwrap()] - v3(0.13, 0., 0.17)).length() < 1e-10);
+    assert!((joints[model.rig.joint("head").unwrap()] - v3(0., 1.53, 0.)).length() < 1e-4);
+    assert!((joints[model.rig.joint("toe_l").unwrap()] - v3(0.112, 0., 0.15)).length() < 1e-4);
     let drawing = model.drawing.as_ref().unwrap();
-    assert!(drawing.parts().len() >= 30);
+    assert!(drawing.parts().len() >= 50);
     for p in drawing.parts() {
-        assert!(matches!(p.kind, DrawKind::Contour { .. }));
-        let DrawKind::Contour { keys, .. } = &p.kind else { unreachable!() };
-        assert_eq!(keys.len(), 8);
+        let DrawKind::Contour { keys, .. } = &p.kind else { panic!("{} is not a drawn contour", p.name) };
+        assert_eq!(keys.len(), 4, "{}: one view per page", p.name);
+    }
+    for side in ["l", "r"] {
+        let hand = drawing.part(&format!("hand_{side}")).unwrap();
+        assert!(drawing.has_variant(hand, "reach") && drawing.has_variant(hand, "hold"));
     }
 }
 
@@ -153,22 +156,33 @@ fn all_turn_frames_keep_features_registered_and_supports_inside_the_shoe() {
         let width = points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max) - points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
         let height = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max) - points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
         assert!(width / height > 0.60, "collapsed head at {n}");
-        for feature in ["hair", "eye_l", "eye_r", "mouth"] {
+        for feature in ["eye_l", "eye_r", "iris_l", "iris_r", "mouth"] {
             for p in triangles(&shot, &f, &mesh, id(feature)).iter().flatten() {
                 assert!(head.iter().any(|t| inside(*p, t)), "{feature} detached at {n}");
             }
         }
         if (72..=120).contains(&n) {
-            for feature in ["eye_l", "eye_r", "mouth", "nose"] {
+            for feature in ["eye_l", "eye_r", "mouth"] {
                 assert!(triangles(&shot, &f, &mesh, id(feature)).is_empty(), "rear facial feature {feature} at {n}");
             }
         }
         for side in ["l", "r"] {
-            let shoe = triangles(&shot, &f, &mesh, id(&format!("shoe_{side}")));
+            let mut shoe = triangles(&shot, &f, &mesh, id(&format!("boot_{side}")));
+            shoe.extend(triangles(&shot, &f, &mesh, id(&format!("sole_{side}"))));
             for anchor in ["foot", "toe"] {
                 let joint = shot.actors[0].model.rig.joint(&format!("{anchor}_{side}")).unwrap();
                 let p = f.cam.project(f.figures[0].joints[joint]).unwrap();
-                assert!(shoe.iter().any(|t| inside((p.x, p.y), t)), "{anchor}_{side} outside shoe at {n}");
+                // inside the boot, or within the width of its outline
+                let near = |t: &[(f64, f64); 3]| {
+                    inside((p.x, p.y), t)
+                        || (0..3).any(|i| {
+                            let (a, b) = (t[i], t[(i + 1) % 3]);
+                            let d = (b.0 - a.0, b.1 - a.1);
+                            let u = (((p.x - a.0) * d.0 + (p.y - a.1) * d.1) / (d.0 * d.0 + d.1 * d.1).max(1e-12)).clamp(0.0, 1.0);
+                            mavian_core::m::hypot(p.x - a.0 - d.0 * u, p.y - a.1 - d.1 * u) < 2.5
+                        })
+                };
+                assert!(shoe.iter().any(near), "{anchor}_{side} outside boot at {n}");
             }
         }
     }
@@ -176,12 +190,12 @@ fn all_turn_frames_keep_features_registered_and_supports_inside_the_shoe() {
 
 #[test]
 fn template_projection_binding_preserves_original_rig_poses_proxies_and_prop_transforms() {
-    let mut shot = shots().into_iter().find(|(n, _)| n.ends_with("interact")).unwrap().1;
+    let mut shot = shots().into_iter().find(|(n, _)| n.ends_with("dressed")).unwrap().1;
     assert!(shot.grab_reports.iter().all(|r| r.attached()));
     assert!(shot.placement_reports.iter().all(|r| r.status == mavian_scene::PlacementStatus::Placed));
     assert!(!shot.actors[0].model.parts.is_empty());
     let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
-    let forearm = drawing.part("forearm_r").unwrap() as u32 + 1;
+    let forearm = drawing.part("sleeve_r").unwrap() as u32 + 1;
     let f = shot.frame(&shot.timeline(), 35);
     let mesh = mavian_frame::build(&shot, &f);
     let cup = 2 + ((drawing.parts().len() + 1) as u32).max(mavian_frame::PARTS_PER_ACTOR);

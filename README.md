@@ -176,16 +176,21 @@ model = MANNEQUIN.with_drawing(Drawing([head, eye]))
   view joint's front, 90 its right side (`"right"`), -90/`"left"`, -180/`"back"`;
   positive pitch looks from above. The view joint defaults to the first bound
   joint; `view="chest"` picks another.
-- Between views the outline is **blended by edge direction and length**, not by
-  point positions, so a turning shape keeps its size instead of collapsing at
-  45 degrees. Keys may be drawn with any number and kind of nodes.
+- Keys may be drawn with any number and kind of nodes. Between views the
+  outline is resampled at corresponding places and blended linearly; sharp
+  corners stay sharp.
 - **Marks** tell which places correspond between views:
-  `Path().move_to(...).line_to(...).mark("toe")`, or `.mark("heel", at=(x, y))`
+  `Path().move_to(...).line_to(...).mark("top")`, or `.mark("bottom", at=(x, y))`
   for the outline point nearest to `(x, y)`. Every view of a part needs the same
-  marks in the same order around the outline. Without marks, the path start is
-  the only correspondence. Sharp corners stay sharp.
-- A view set to `None` hides the part: it disappears halfway between a drawn and
-  an absent view.
+  marks in the same order around the outline, and a mark must mean the same
+  place in every view (the shaft's top, the sole's lowest point): a mark that
+  means two different things pulls the outline out of shape between views.
+  Without marks, each view's start is turned to best match the front view.
+- A single-joint part drawn from the front and from a side gets a **3D
+  position**, as joints do; between views its drawing travels along that
+  point's true projection, so an eye slides to the edge of the face as it turns.
+- A view set to `None` hides the part: turning towards it, the part narrows and
+  is gone halfway.
 
 ### Binding and layers
 
@@ -204,30 +209,45 @@ model = MANNEQUIN.with_drawing(Drawing([head, eye]))
 - `Drawing(parts, over=[("head", "neck")])` adds explicit rules across layers.
   `clip="head"` shows a part only inside another part's fill; `root="body"` joins
   same-colour parts without a seam.
-- `morphs={"smile": target}` adds a shape channel driven by `Actor(forms=...)`;
-  `variants={"fist": drawing}` is a replacement drawing switched by
-  `Actor(drawings=...)`. `grip=True` draws a hand detail only while that hand
-  holds a prop.
+- `order={view: n}` changes draw order per view (a mug's handle in front of
+  or behind its body). `depth=-0.03` sets a part back by 3 cm where layers
+  meet: a neck behind the head, a leg behind the hem, a boot behind the
+  trousers. Prefer it to `over` rules, which force a second render pass.
+- `morphs={"smile": target}` adds a shape channel driven by `Actor(forms=...)`.
+  `variants={"fist": drawing or {view: drawing}}` are replacement drawings,
+  switched by `Actor(drawings=...)`. A hand's `"reach"` drawing shows by
+  itself while a grab, release or push moves it, and `"hold"` while it holds a
+  prop; holding drawings are seen from the prop's side, with +y towards the
+  prop's centre. `grip=True` parts (fingers) show only while holding and cover
+  the prop.
 
 `Ribbon(name, joints, widths)` remains as a quick procedural limb.
+
+A prop can be drawn the same way: `Prop(..., visual=Model("mug", [Joint("cup")],
+drawing=...), handle=(x, y, z))` draws it from views around it and sends a
+grabbing hand to the handle point. See `assets/cup.py`.
 
 ### A whole character from drawn pages
 
 ```python
 from mavian import Model, Projection
 
-pages = {angle: Projection.from_svg(f"assets/projection_{name}.svg")
-         for angle, name in {0: "front", 90: "right", -180: "back", -90: "left",
-                             45: "right_front", -45: "left_front", 135: "right_back", -135: "left_back"}.items()}
-hero = Model.from_projections("hero", PARENTS, pages, feet=[("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")])
+pages = {angle: Projection.from_svg(f"assets/kai_{name}.svg")
+         for angle, name in {0: "front", 90: "right", -180: "back", -90: "left"}.items()}
+kai = Model.from_projections("kai", PARENTS, pages, feet=[("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")])
 dressed = MANNEQUIN.with_projections(pages)   # the same art on the stock rig
 ```
 
 Each page is one view of the whole character, keyed by yaw or `(yaw, pitch)`.
-The front and one side page build the 3D rest rig (x, y from the front, depth
-from the side; joint heights must agree within `tolerance`, default 2 cm). Every
-other page is free art: its joint marks only say where that page's parts hang.
-A part missing from a page is absent in that view.
+Four pages (front, right, back, left) are enough; three-quarter pages refine
+details where blending is not good enough. The front and one side page build
+the 3D rest rig (x, y from the front, depth from the side; joint heights must
+agree within `tolerance`, default 2 cm). Every other page is free art: its joint
+marks only say where that page's parts hang. A part missing from a page is
+absent in that view.
+
+`assets/kai_*.svg` is an original test character; `tools/character/build.py`
+made the first version of his pages from rough solids.
 
 ### Page format (SVG)
 
@@ -240,6 +260,8 @@ Draw pages in any editor that writes plain SVG (Inkscape works).
 | `data-layer="body"` | Layer; inherited from groups. Document order is draw order |
 | `<circle data-joint="elbow_l">` | Joint mark |
 | `<circle data-mark="toe" data-of="shoe_l">` | Correspondence mark on a part's outline |
+| `id="hand_r@hold"` | Replacement drawing `hold` of part `hand_r` in this view |
+| `data-grip="true"`, `data-depth="-0.03"` | Shown only while holding; set back where layers meet |
 | `data-clip`, `data-root` | Clip to another part, seamless same-fill join |
 | `data-view` | View joint |
 | `data-over='[["head","neck"]]'` on the root | Cover rules across layers for this page |
@@ -250,8 +272,8 @@ The root needs a `viewBox`. `data-mavian-scale` is metres per SVG unit (default
 colours (`data-fill="paper"`/`"ink"` follows the theme); stroke width becomes the
 line weight relative to `data-mavian-line-width` (default `0.014` m). Compound
 paths, gradients, CSS, masks and filters are rejected with the file name.
-`Projection.to_svg(path)` writes a page back. See `assets/projection_*.svg`,
-`shots/projections.py` and the code-drawn `shots/vector.py`.
+`Projection.to_svg(path)` writes a page back. See `assets/kai_*.svg`,
+`shots/kai.py` and the code-drawn `shots/vector.py`.
 
 ## Create and import complex models
 

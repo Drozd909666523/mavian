@@ -144,7 +144,13 @@ pub(super) struct SpecKey {
 }
 #[derive(Clone)]
 pub(super) enum SpecKind {
-    Contour { bind: Vec<String>, keys: Vec<SpecKey>, morphs: BTreeMap<String, VectorPath>, variants: BTreeMap<String, VectorPath> },
+    Contour {
+        bind: Vec<String>,
+        keys: Vec<SpecKey>,
+        morphs: BTreeMap<String, VectorPath>,
+        variants: BTreeMap<String, Vec<SpecKey>>,
+        anchor: Option<[f64; 3]>,
+    },
     Ribbon { joints: Vec<String>, widths: Vec<f64> },
 }
 #[derive(Clone)]
@@ -153,6 +159,23 @@ pub(super) struct Spec {
     pub kind: SpecKind,
     pub style: DrawStyle,
     pub view: Option<String>,
+}
+/// `{view: Path | None}` as keys; a bare Path is the front view.
+fn views_of(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Vec<SpecKey>> {
+    if let Ok(p) = value.cast::<PyVectorPath>() {
+        return Ok(vec![SpecKey { yaw: 0.0, pitch: 0.0, path: Some(p.get().path()?), bones: None, order: None, over: Vec::new() }]);
+    }
+    let dict = value.cast::<PyDict>().map_err(|_| PyTypeError::new_err(format!("{name}: a drawing is a Path or a dict of views")))?;
+    let mut views: Vec<SpecKey> = Vec::new();
+    for (k, v) in dict.iter() {
+        let (yaw, pitch) = view_key(&k)?;
+        if views.iter().any(|e| e.yaw == yaw && e.pitch == pitch) {
+            return Err(PyValueError::new_err(format!("{name}: two drawings for yaw {yaw} pitch {pitch}")));
+        }
+        let path = if v.is_none() { None } else { Some(v.cast::<PyVectorPath>()?.get().path()?) };
+        views.push(SpecKey { yaw, pitch, path, bones: None, order: None, over: Vec::new() });
+    }
+    Ok(views)
 }
 fn bind_names(bind: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     if let Ok(s) = bind.extract::<String>() {
@@ -174,8 +197,12 @@ impl PyContour {
     /// A drawn part. `path` is the front view (yaw 0, pitch 0); `keys` adds
     /// views, `None` marks a view where the part is absent. Coordinates are
     /// metres in that view, with the first bound joint at the origin, y up.
+    /// `order={view: n}` sets the draw order within the layer per view (parts
+    /// otherwise draw in list order: the n-th part has order n).
+    /// `variants` are replacement drawings, a Path or a dict of views each;
+    /// a hand's `"reach"` and `"hold"` switch on by themselves during a grab.
     #[new]
-    #[pyo3(signature=(name, bind, path=None, *, keys=None, view=None, layer=None, fill=Some("paper"), line=0.6, depth=0.0, morphs=None, variants=None, clip=None, root=None, grip=false))]
+    #[pyo3(signature=(name, bind, path=None, *, keys=None, view=None, layer=None, order=None, fill=Some("paper"), line=0.6, depth=0.0, morphs=None, variants=None, clip=None, root=None, grip=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         name: String,
@@ -184,6 +211,7 @@ impl PyContour {
         keys: Option<&Bound<'_, PyDict>>,
         view: Option<String>,
         layer: Option<String>,
+        order: Option<&Bound<'_, PyDict>>,
         fill: Option<&str>,
         line: f64,
         depth: f64,
@@ -208,11 +236,23 @@ impl PyContour {
         if views.iter().all(|k| k.path.is_none()) {
             return Err(PyValueError::new_err(format!("{name}: give a path or at least one drawn view in keys")));
         }
+        for (k, v) in order.iter().flat_map(|d| d.iter()) {
+            let (yaw, pitch) = view_key(&k)?;
+            let key = views
+                .iter_mut()
+                .find(|e| e.yaw == yaw && e.pitch == pitch)
+                .ok_or_else(|| PyValueError::new_err(format!("{name}: order names view yaw {yaw} pitch {pitch}, which has no drawing")))?;
+            key.order = Some(v.extract::<f64>()?);
+        }
         let style = DrawStyle { fill: paint(fill)?, line, depth, layer, clip, root, grip, ..DrawStyle::default() };
+        let variants = variants.map_or_else(
+            || Ok(BTreeMap::new()),
+            |d| d.iter().map(|(k, v)| Ok((k.extract::<String>()?, views_of(&name, &v)?))).collect::<PyResult<BTreeMap<_, _>>>(),
+        )?;
         Ok(Self {
             spec: Spec {
                 name,
-                kind: SpecKind::Contour { bind: bind_names(bind)?, keys: views, morphs: paths(morphs)?, variants: paths(variants)? },
+                kind: SpecKind::Contour { bind: bind_names(bind)?, keys: views, morphs: paths(morphs)?, variants, anchor: None },
                 style,
                 view,
             },
@@ -279,13 +319,10 @@ impl PyDrawing {
             .enumerate()
             .map(|(index, p)| {
                 let kind = match &p.kind {
-                    SpecKind::Contour { bind, keys, morphs, variants } => {
+                    SpecKind::Contour { bind, keys, morphs, variants, anchor } => {
                         let bind = bind.iter().map(|j| joint(j)).collect::<PyResult<Vec<_>>>()?;
-                        DrawKind::Contour {
-                            view: p.view.as_deref().map(joint).transpose()?.unwrap_or(bind[0]),
-                            bind,
-                            keys: keys
-                                .iter()
+                        let convert = |keys: &[SpecKey]| -> Vec<Key> {
+                            keys.iter()
                                 .map(|k| Key {
                                     yaw: k.yaw,
                                     pitch: k.pitch,
@@ -294,9 +331,15 @@ impl PyDrawing {
                                     order: k.order.unwrap_or(index as f64),
                                     over: k.over.clone(),
                                 })
-                                .collect(),
+                                .collect()
+                        };
+                        DrawKind::Contour {
+                            view: p.view.as_deref().map(joint).transpose()?.unwrap_or(bind[0]),
+                            bind,
+                            keys: convert(keys),
                             morphs: morphs.clone(),
-                            variants: variants.clone(),
+                            variants: variants.iter().map(|(n, v)| (n.clone(), convert(v))).collect(),
+                            anchor: *anchor,
                         }
                     }
                     SpecKind::Ribbon { joints, widths } => {

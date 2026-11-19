@@ -590,7 +590,7 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
     let first_prop = next_id;
     let mut prop_ids = Vec::new();
     for prop in &shot.props {
-        let n = prop.visual.as_ref().map_or(1, |m| m.parts.len().max(1));
+        let n = prop.visual.as_ref().map_or(1, |m| m.drawing.as_ref().map_or(m.parts.len(), |d| d.parts().len()).max(1));
         prop_ids.push((next_id, n));
         next_id += n as u32;
     }
@@ -860,6 +860,7 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
         parts[id as usize] = PartStyle { fill, line: ink_default, sref: s as f32, ..Default::default() };
         let owner = vector::held_by(prop.segment(f.w));
         let held = prop.contacts.iter().find(|c| c.0 <= f.w && f.w <= c.1).map(|c| (c.2,c.3)).or(owner);
+        let mut hand_over = None;
         if let Some((actor, hand)) = held {
             let model = &shot.actors[actor].model;
             let start=overrides.len() as u32;
@@ -876,6 +877,7 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
             }
             }
             let count=overrides.len() as u32-start;
+            hand_over = Some((start, count));
             for j in id..id+prop_count as u32 {parts[j as usize]=PartStyle{over_start:start,over_count:count,bias:1000.0,..parts[id as usize]};}
             if owner == Some((actor, hand)) && let Some(drawing) = &model.drawing {
                 for (j, p) in drawing.parts().iter().enumerate() {
@@ -898,6 +900,62 @@ pub fn build(shot: &Shot, f: &FrameState) -> FrameMesh {
         let prop_start = b.out.len();
         let lift = pos.y.clamp(0.0, 1.0);
         let k_shadow = 1.0 - 0.5 * lift;
+        if let Some(model) = prop.visual.as_ref().filter(|m| m.drawing.is_some()) {
+            if prop.shadow {
+                match prop.shape {
+                    Shape::Sphere { r } => shadows.push([pos.x as f32, pos.z as f32, (r * 1.1 * k_shadow) as f32, 0.0, 0.0, 0.0]),
+                    Shape::Box { sx, sz, .. } => {
+                        let axis = rot.col(0);
+                        shadows.push([pos.x as f32, pos.z as f32, (sx * 0.54 * k_shadow) as f32, (sz * 0.54 * k_shadow) as f32, axis.x as f32, axis.z as f32]);
+                    }
+                }
+            }
+            // a drawn prop: the same painter as a drawn character, on the prop's frame
+            let drawing = model.drawing.as_ref().unwrap();
+            let (points, rots) = model.rig.fk(model.pose(&model.rest).expect("validated prop model"), 0.0, 1.0);
+            let fig = mavian_rig::Figure {
+                joints: points.iter().map(|p| pos + rot * *p).collect(),
+                rots: rots.iter().map(|r| rot * *r).collect(),
+                deformation: Mat3::rot_y(0.0),
+                pivot: pos,
+                lift: 0.0,
+            };
+            let count = drawing.parts().len();
+            let ids: Vec<Vec<u32>> = (0..count).map(|j| vec![id + j as u32]).collect();
+            let top_start = top.len();
+            let sheet = vector::Sheet {
+                drawing,
+                rig: &model.rig,
+                fig: &fig,
+                scale: 1.0,
+                ink: ink_default,
+                paper: fill,
+                flash: f.flash,
+                sref: s,
+                forms: Default::default(),
+                variants: vec![None; count],
+                held: vec![None; count],
+            };
+            vector::draw(&mut b, f, st, &sheet, &ids, &mut parts, &mut overrides, &mut top);
+            if let Some((start, n)) = hand_over {
+                // the held prop covers the holding hand, as an undrawn prop does
+                let hand: Vec<u32> = overrides[start as usize..(start + n) as usize].to_vec();
+                for j in id..id + count as u32 {
+                    let style = &mut parts[j as usize];
+                    let mut list = overrides[style.over_start as usize..(style.over_start + style.over_count) as usize].to_vec();
+                    list.extend(&hand);
+                    style.over_start = overrides.len() as u32;
+                    style.over_count = list.len() as u32;
+                    style.bias = 1000.0;
+                    overrides.extend(list);
+                }
+            }
+            if held.is_some() {
+                contacts.extend(b.out.drain(prop_start..));
+                contacts.extend(top.drain(top_start..));
+            }
+            continue;
+        }
         if let Some(model) = &prop.visual {
             let (points, rots) = model.rig.fk(model.pose(&model.rest).expect("validated prop model"), 0.0, 1.0);
             let fig = model.rig.place(points, rots, (0.0, 0.0), 0.0);
