@@ -358,12 +358,12 @@ impl PyModel {
         let mut model=(*self.model).clone();model.drawing=Some(drawing.get().resolve(&model.rig)?);
         model.validate().map_err(|e|PyValueError::new_err(e.0))?;Ok(Self{model:Arc::new(model)})
     }
-    #[pyo3(signature=(projections, *, tolerance=0.002, overlays=None))]
-    fn with_projections(&self, projections: &Bound<'_,PyDict>, tolerance:f64,overlays:Option<&Bound<'_,PyDrawing>>)->PyResult<Self> {
-        projection::with_projections(&self.model,projections,tolerance,overlays)
+    #[pyo3(signature=(projections, *, overlays=None))]
+    fn with_projections(&self, projections: &Bound<'_,PyDict>, overlays:Option<&Bound<'_,PyDrawing>>)->PyResult<Self> {
+        projection::with_projections(&self.model,projections,overlays)
     }
     #[staticmethod]
-    #[pyo3(signature=(name, parents, projections, *, feet=None, tolerance=0.002, overlays=None, shadow=0.0))]
+    #[pyo3(signature=(name, parents, projections, *, feet=None, tolerance=0.02, overlays=None, shadow=0.0))]
     fn from_projections(name:&str,parents:&Bound<'_,PyDict>,projections:&Bound<'_,PyDict>,feet:Option<Vec<(String,String,String)>>,tolerance:f64,overlays:Option<&Bound<'_,PyDrawing>>,shadow:f64)->PyResult<Self> {
         projection::from_projections(name,parents,projections,feet.unwrap_or_default(),tolerance,overlays,shadow)
     }

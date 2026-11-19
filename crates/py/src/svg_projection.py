@@ -1,4 +1,11 @@
-"""Load the labelled, flat-colour SVG subset used by Projection assets."""
+"""Load and write drawn character pages: the labelled, flat-colour SVG subset.
+
+A page is an ordinary drawing. Parts are paths with an id; `data-bind` names the
+joint (or a space-separated joint chain) they hang on and is inherited from
+enclosing groups, as is `data-layer`. Document order is draw order. Circles
+with `data-joint` mark joints; circles with `data-mark` and `data-of` name a
+place on a part's outline that corresponds between pages.
+"""
 import json
 import math
 import re
@@ -7,6 +14,7 @@ from mavian import Contour, Path, Projection
 
 NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 IDENTITY = (1, 0, 0, 1, 0, 0)
+LEGACY = ("end", "orient", "frame", "covered-by", "clip-to-frame", "view-joint")
 
 
 class Scanner:
@@ -244,9 +252,9 @@ def load(filename):
         reference_line = float(root.get("data-mavian-line-width", "0.014"))
         if not math.isfinite(reference_line) or reference_line <= 0:
             raise ValueError("data-mavian-line-width must be positive and finite")
-        joints, parts = {}, []
+        joints, parts, marks = {}, [], []
 
-        def walk(node, parent, inherited):
+        def walk(node, parent, inherited, labels):
             tag = node.tag.rsplit("}", 1)[-1]
             if tag in ("defs", "metadata", "title", "desc", "namedview") or node.get("data-guide") == "true":
                 return
@@ -262,47 +270,54 @@ def load(filename):
             style.update(local)
             style["__opacity__"] = inherited.get("__opacity__", 1)*float(local.get("opacity", "1"))
             style["__hidden__"] = inherited.get("__hidden__", False) or local.get("display") == "none"
+            labels = dict(labels)
+            for key in ("bind", "layer", "view"):
+                if node.get("data-"+key) is not None:
+                    labels[key] = node.get("data-"+key)
+            for key in LEGACY:
+                if node.get("data-"+key) is not None:
+                    raise ValueError(f"{node.get('id', tag)}: data-{key} is no longer supported; "
+                                     "bind a joint chain with data-bind, order parts in the document, clip with data-clip")
 
             def point(p):
                 x = matrix[0]*p[0]+matrix[2]*p[1]+matrix[4]
                 y = matrix[1]*p[0]+matrix[3]*p[1]+matrix[5]
                 return ((x-origin[0])*scale, (origin[1]-y)*scale)
 
+            centre = lambda: point((float(node.get("cx", "0")), float(node.get("cy", "0"))))
             joint = node.get("data-joint")
             if joint is not None:
                 if tag != "circle" or joint in joints:
                     raise ValueError("joint marks must be uniquely named circles")
-                joints[joint] = point((float(node.get("cx", "0")), float(node.get("cy", "0"))))
+                joints[joint] = centre()
+                return
+            mark = node.get("data-mark")
+            if mark is not None:
+                if tag != "circle" or not node.get("data-of"):
+                    raise ValueError("outline marks are circles with data-mark and data-of (the part's id)")
+                marks.append((node.get("data-of"), mark, centre()))
                 return
             if tag in ("svg", "g"):
                 if tag == "svg" and node is not root:
                     raise ValueError("nested SVG viewports are unsupported")
                 for child in node:
-                    walk(child, matrix, style)
+                    walk(child, matrix, style, labels)
                 return
             if style["__hidden__"] or style.get("visibility") == "hidden":
                 return
-            name, binding = node.get("id"), node.get("data-bind")
+            name, binding = node.get("id"), labels.get("bind")
             if not name or not binding:
-                raise ValueError(f"visible {tag} requires id and data-bind; mark guides with data-guide='true'")
+                raise ValueError(f"visible {tag} requires an id and a data-bind (on it or a parent group); mark guides with data-guide='true'")
             for key in ("clip-path", "mask", "filter", "stroke-dasharray", "marker-start", "marker-mid", "marker-end"):
                 if style.get(key, "none") != "none":
-                    raise ValueError(f"{name}: unsupported SVG {key}; use Projection drawing controls")
+                    raise ValueError(f"{name}: unsupported SVG {key}; use data-clip or separate parts")
             if style["__opacity__"] != 1 or any(float(style.get(key, "1")) != 1 for key in ("fill-opacity", "stroke-opacity")):
-                raise ValueError("transparent projection artwork is unsupported")
+                raise ValueError(f"{name}: transparent artwork is unsupported")
             if style.get("fill-rule", "nonzero") != "nonzero":
-                raise ValueError("only the nonzero fill rule is supported")
-            path = Path()
+                raise ValueError(f"{name}: only the nonzero fill rule is supported")
+            commands = []
             for command in shape(node, tag):
-                points = [point(p) for p in command[1:]]
-                if command[0] == "M":
-                    path = path.move_to(*points[0])
-                elif command[0] == "L":
-                    path = path.line_to(*points[0])
-                elif command[0] == "C":
-                    path = path.cubic_to(*points[0], *points[1], *points[2])
-                else:
-                    path = path.close()
+                commands.append((command[0], [point(p) for p in command[1:]]))
             token = node.get("data-fill")
             fill = colour(token if token in ("paper", "ink") else style.get("fill", "black"))
             area_scale = abs(matrix[0]*matrix[3]-matrix[1]*matrix[2])**.5
@@ -318,30 +333,42 @@ def load(filename):
                 line = stroke_width*scale*area_scale/reference_line
             options = dict(fill=fill, line=line, depth=float(node.get("data-depth", "0")))
             if not math.isfinite(line) or not 0 <= line <= 10 or not math.isfinite(options["depth"]) or abs(options["depth"]) > 1:
-                raise ValueError("drawing line must be in [0,10] and depth in [-1,1] metres")
-            for attribute in ("end", "frame", "root", "clip", "view-joint"):
+                raise ValueError(f"{name}: line must be in [0,10] and depth in [-1,1] metres")
+            for attribute in ("root", "clip"):
                 if node.get("data-"+attribute) is not None:
-                    options[attribute.replace("-", "_")] = node.get("data-"+attribute)
-            if node.get("data-orient") is not None:
-                orient = json.loads(node.get("data-orient"))
-                if not isinstance(orient, list) or len(orient) != 2:
-                    raise ValueError("data-orient requires a JSON pair of joint names")
-                options["orient"] = tuple(orient)
-            if node.get("data-covered-by") is not None:
-                options["covered_by"] = json.loads(node.get("data-covered-by"))
-            if node.get("data-clip-to-frame") is not None:
-                if node.get("data-clip-to-frame") not in ("true", "false"):
-                    raise ValueError("data-clip-to-frame must be true or false")
-                options["clip_to_frame"] = node.get("data-clip-to-frame") == "true"
-            parts.append(Contour(name, binding, path, **options))
+                    options[attribute] = node.get("data-"+attribute)
+            for attribute in ("layer", "view"):
+                if attribute in labels:
+                    options[attribute] = labels[attribute]
+            parts.append((name, binding.split(), commands, options))
 
-        walk(root, IDENTITY, {})
+        walk(root, IDENTITY, {}, {})
         if not parts:
             raise ValueError("SVG contains no bound drawing parts")
+        names = {p[0] for p in parts}
+        for of, mark, _ in marks:
+            if of not in names:
+                raise ValueError(f"mark '{mark}' refers to unknown part '{of}'")
+        contours = []
+        for name, binding, commands, options in parts:
+            path = Path()
+            for command, points in commands:
+                if command == "M":
+                    path = path.move_to(*points[0])
+                elif command == "L":
+                    path = path.line_to(*points[0])
+                elif command == "C":
+                    path = path.cubic_to(*points[0], *points[1], *points[2])
+                else:
+                    path = path.close()
+            for of, mark, at in marks:
+                if of == name:
+                    path = path.mark(mark, at)
+            contours.append(Contour(name, binding, path, **options))
         over = json.loads(root.get("data-over", "[]"))
         if not isinstance(over, list) or any(not isinstance(pair, list) or len(pair) != 2 or any(not isinstance(n, str) for n in pair) for pair in over):
             raise ValueError("data-over requires a JSON array of part-name pairs")
-        return Projection(joints, parts, over=[tuple(pair) for pair in over])
+        return Projection(joints, contours, over=[tuple(pair) for pair in over])
     except (ValueError, TypeError, OSError, ET.ParseError, OverflowError, ZeroDivisionError) as exc:
         raise ValueError(f"{filename}: {exc}") from exc
 
@@ -354,33 +381,32 @@ def write(filename, joints, parts, over):
                               "viewBox":f"{xmin} {-ymax} {xmax-xmin} {ymax-ymin}",
                               "data-mavian-scale":"1", "data-mavian-origin":"0 0", "data-mavian-line-width":"0.014",
                               "data-over":json.dumps(over, separators=(",", ":"))})
-    ET.SubElement(root,"title").text = "Editable labelled character projection"
+    ET.SubElement(root,"title").text = "Drawn character page"
     for part in parts:
         token = part["fill"]
         fill = {None:"none", "paper":"#f4f0e6", "ink":"#30343a"}.get(token,token)
         commands = []
         for command, coordinates in part["commands"]:
-            commands.append(command+" ".join(f"{p[0]} {-p[1]}" for p in coordinates))
-        attributes = {"id":part["name"], "data-bind":part["joint"], "d":" ".join(commands),
+            commands.append(command+" ".join(f"{p[0]!r} {-p[1]!r}" for p in coordinates))
+        attributes = {"id":part["name"], "data-bind":" ".join(part["bind"]), "d":" ".join(commands),
                       "fill":fill,
-                      "stroke":"#30343a" if part["line"] else "none", "stroke-width":str(.014*part["line"]),
-                      "stroke-linejoin":"round", "stroke-linecap":"round", "data-line":str(part["line"]),
-                      "data-depth":str(part["depth"])}
+                      "stroke":"#30343a" if part["line"] else "none", "stroke-width":repr(.014*part["line"]),
+                      "stroke-linejoin":"round", "stroke-linecap":"round", "data-line":repr(part["line"])}
         attributes["data-stroke-width"] = attributes["stroke-width"]
+        if part["depth"]:
+            attributes["data-depth"] = repr(part["depth"])
         if token in ("paper", "ink"):
             attributes["data-fill"] = token
-        for key in ("end", "frame", "root", "clip", "view-joint"):
+        for key in ("layer", "root", "clip", "view"):
             if part[key] is not None:
                 attributes["data-"+key] = part[key]
-        if part["orient"] is not None:
-            attributes["data-orient"] = json.dumps(part["orient"],separators=(",", ":"))
-        if part["covered-by"]:
-            attributes["data-covered-by"] = json.dumps(part["covered-by"],separators=(",", ":"))
-        if part["frame"] is not None and part["clip"] is None:
-            attributes["data-clip-to-frame"] = "false"
         ET.SubElement(root,"path",attributes)
-    marks = ET.SubElement(root,"g",{"id":"joint-marks", "display":"none"})
-    for i, (name, point) in enumerate(joints.items()):
-        ET.SubElement(marks,"circle",{"id":f"joint-{i}", "data-joint":name, "cx":str(point[0]),"cy":str(-point[1]),"r":"0.004","fill":"#ff3399"})
+    marks = ET.SubElement(root,"g",{"id":"outline-marks", "display":"none"})
+    for part in parts:
+        for name, point in part["marks"]:
+            ET.SubElement(marks,"circle",{"data-mark":name, "data-of":part["name"], "cx":repr(point[0]),"cy":repr(-point[1]),"r":"0.006","fill":"#33aaff"})
+    group = ET.SubElement(root,"g",{"id":"joint-marks", "display":"none"})
+    for name, point in joints.items():
+        ET.SubElement(group,"circle",{"data-joint":name, "cx":repr(point[0]),"cy":repr(-point[1]),"r":"0.004","fill":"#ff3399"})
     ET.indent(root)
     ET.ElementTree(root).write(filename,encoding="utf-8",xml_declaration=True)

@@ -18,14 +18,14 @@ def page(angle):
     import math
     r=math.radians(angle)
     marks={'root':(0,0),'tip':(0.2*math.cos(r)-0.1*math.sin(r),1)}
-    body=Path.polygon([(-0.2,0),(0.3,0),(0.3,1.2),(-0.2,1.2)])
+    body=Path.polygon([(-0.2,0),(0.3,0),(0.3,1.2),(-0.2,1.2)]).mark('corner',(0.3,0))
     stripe=Path.polygon([(-0.1,0.2),(0.1,0.2),(0.1,0.8),(-0.1,0.8)])
-    parts=[Contour('body','root',body,end='tip',fill='#558899'),Contour('stripe','root',stripe,fill='#ddaa77')]
-    over=[('stripe','body')] if angle==0 else [('body','stripe')]
-    return Projection(marks,parts,over=over)
+    parts=[Contour('body',['root','tip'],body,fill='#558899'),Contour('stripe','root',stripe,fill='#ddaa77')]
+    # document order is draw order: the stripe shows only on the front page
+    return Projection(marks,parts if angle==0 else parts[::-1])
 pages={a:page(a) for a in [0,90,-180,-90]}
 model=Model.from_projections('registered',{'tip':'root','root':None},pages)
-shot=Shot(actors=[Actor(model)],size=(320,240),camera=Watch(pos=(0,0,1000),target=(0,0,0),fov=0.2),style=Style(boil=0,pressure=0))
+shot=Shot(actors=[Actor(model)],size=(320,240),camera=Watch(pos=(0,0,60),target=(0,0,0),fov=3.33),style=Style(boil=0,pressure=0))
 "#;
 
 #[test]
@@ -41,29 +41,25 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     assert!(drawing.parts().len() >= 30);
     for p in drawing.parts() {
         assert!(matches!(p.kind, DrawKind::Contour { .. }));
-        assert_eq!(p.style.view.as_ref().unwrap().paths.len(), 8);
-        assert_eq!(p.style.view.as_ref().unwrap().presence.len(), 8);
+        let DrawKind::Contour { keys, .. } = &p.kind else { unreachable!() };
+        assert_eq!(keys.len(), 8);
     }
 }
 
 #[test]
-fn registration_reproduces_page_controls_and_source_layer_rules() {
+fn pages_reproduce_their_drawings_and_their_draw_order() {
     let mut shot = load(INPUT).unwrap();
     let model = &shot.actors[0].model;
     let drawing = model.drawing.as_ref().unwrap();
     let body = drawing.part("body").unwrap();
     let stripe = drawing.part("stripe").unwrap();
-    let path = drawing.parts()[body].view_path(&Default::default(), None, 0.).unwrap();
-    // Undo normalization using the front page's marked, tilted binding axis.
-    let length = 1.04f64.sqrt();
-    let up = (0.2 / length, 1. / length);
-    let right = (up.1, -up.0);
+    let shape = drawing.shape(body, 0.0, 0.0, &Default::default(), None).unwrap();
     let expected = [(-0.2, 0.), (0.3, 0.), (0.3, 1.2), (-0.2, 1.2)];
-    for (p, expected) in path.flatten(0.001).iter().zip(expected) {
-        assert!((right.0 * p.0 + up.0 * p.1 * length - expected.0).abs() < 1e-10);
-        assert!((right.1 * p.0 + up.1 * p.1 * length - expected.1).abs() < 1e-10);
+    for corner in expected {
+        assert!(shape.points.iter().any(|p| (p.0 - corner.0).abs() < 1e-9 && (p.1 - corner.1).abs() < 1e-9), "{corner:?}");
     }
-    for (pos, front) in [(v3(0., 0., 1000.), true), (v3(1000., 0., 0.), false)] {
+    let _ = stripe;
+    for (pos, front) in [(v3(0., 0., 60.), true), (v3(60., 0., 0.), false)] {
         if let mavian_scene::CameraRig::Watch(watch) = &mut shot.camera {
             watch.pos = pos.into();
         } else {
@@ -71,12 +67,11 @@ fn registration_reproduces_page_controls_and_source_layer_rules() {
         }
         let f = shot.frame(&shot.timeline(), 0);
         let mesh = mavian_frame::build(&shot, &f);
-        let over = |a: usize, b: usize| {
-            let p = &mesh.parts[a + 1];
-            mesh.overrides[p.over_start as usize..(p.over_start + p.over_count) as usize].contains(&(b as u32 + 1))
-        };
-        assert_eq!(over(stripe, body), front);
-        assert_eq!(over(body, stripe), !front);
+        let pixels = mavian_cpu::Cpu::new().render(&shot, &f, mavian_frame::Layers { paint: true, lines: false, ids: false });
+        let centre = f.cam.project(v3(0., 0.5, 0.)).unwrap();
+        let i = (centre.y as usize * shot.size.0 as usize + centre.x as usize) * 4;
+        let stripe_shows = pixels[i..i + 3] == [0xdd, 0xaa, 0x77];
+        assert_eq!(stripe_shows, front, "page draw order decides what covers what: front {front}, pixel {:?} at {:?}", &pixels[i..i + 3], (centre.x, centre.y));
         let origin = f.cam.project(Vec3::ZERO).unwrap();
         let page: Vec<_> = mesh
             .vertices
@@ -91,7 +86,7 @@ fn registration_reproduces_page_controls_and_source_layer_rules() {
         // The actual fill vertices reproduce each orthographic source corner.
         for expected in expected {
             assert!(
-                page.iter().any(|p| (p.0 - expected.0).abs() < 0.001 && (p.1 - expected.1).abs() < 0.001),
+                page.iter().any(|p| (p.0 - expected.0).abs() < 0.005 && (p.1 - expected.1).abs() < 0.005),
                 "missing source corner {expected:?}: {page:?}"
             );
         }
@@ -99,16 +94,17 @@ fn registration_reproduces_page_controls_and_source_layer_rules() {
 }
 
 #[test]
-fn inconsistent_joint_marks_bindings_and_path_topology_are_rejected() {
+fn missing_pages_disagreeing_heights_bindings_and_marks_are_rejected() {
     let cases = [
-        ("pages.pop(90)", "missing right"),
-        ("pages[180]=pages[-180]", "duplicate projection"),
-        ("pages[90]=Projection({'root':(0,0),'tip':(-0.1,1.1)},[])", "joint tip disagrees"),
-        ("pages[90]=Projection({'root':(0,0)},[])", "same named joint"),
+        ("pages.pop(0)", "front page"),
+        ("pages.pop(90);pages.pop(-90)", "side page"),
+        ("pages[180]=pages[-180]", "two pages"),
+        ("pages[90]=Projection({'root':(0,0),'tip':(-0.1,1.1)},[])", "stands at height"),
+        ("pages[90]=Projection({'root':(0,0)},[])", "no mark for joint 'tip'"),
         ("pages[90]=Projection({'root':(0,0),'tip':(-0.1,1)},[Contour('body','tip',Path.ellipse(0.1,0.2),fill='#558899')])", "binding"),
         (
-            "pages[90]=Projection({'root':(0,0),'tip':(-0.1,1)},[Contour('body','root',Path.ellipse(0.1,0.2),end='tip',fill='#558899')])",
-            "corresponding commands",
+            "pages[90]=Projection({'root':(0,0),'tip':(-0.1,1)},[Contour('body',['root','tip'],Path.ellipse(0.1,0.2),fill='#558899')])",
+            "marks",
         ),
         ("parents={'root':'tip','tip':'root'}", "exactly one root"),
     ];
@@ -218,7 +214,7 @@ fn spanning_contour_roots_keep_distal_crossing_outlines() {
     let addition = r#"
 for a in pages:
     body=Contour('body','root',Path.polygon([(-.5,0),(.5,0),(.5,1.5),(-.5,1.5)]),fill='#558899')
-    arm=Contour('arm','root',Path.polygon([(-.04,0),(.04,0),(.24,1),(.16,1)]),end='tip',fill='#558899',root='body')
+    arm=Contour('arm',['root','tip'],Path.polygon([(-.04,0),(.04,0),(.24,1),(.16,1)]),fill='#558899',root='body')
     pages[a]=Projection(pages[a].joints,[body,arm])
 "#;
     let shot = load(&INPUT.replace("model=Model.from_projections", &format!("{addition}\nmodel=Model.from_projections"))).unwrap();

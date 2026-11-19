@@ -1,6 +1,11 @@
-use mavian_rig::{DrawKind, Paint, PathCommand};
+use mavian_rig::{DrawKind, Paint, PathCommand, VectorPath};
 use mavian_scene::Shot;
 use std::path::PathBuf;
+
+fn front(kind: &DrawKind) -> &VectorPath {
+    let DrawKind::Contour { keys, .. } = kind else { panic!("contour expected") };
+    keys.iter().find(|k| k.yaw == 0.0 && k.pitch == 0.0).and_then(|k| k.path.as_ref()).unwrap()
+}
 
 fn fixture(svg: &str, roundtrip: bool) -> Shot {
     let base = std::env::temp_dir().join(format!("mavian-svg-{}-{}", std::process::id(), std::thread::current().name().unwrap_or("api")));
@@ -48,8 +53,7 @@ fn svg_nested_transforms_units_marks_materials_and_export_roundtrip_are_preserve
     let b = shot.actors[1].model.drawing.as_ref().unwrap();
     for (a, b) in a.parts().iter().zip(b.parts()) {
         assert_eq!(a.style, b.style);
-        let DrawKind::Contour { path, .. } = &a.kind else { panic!() };
-        let DrawKind::Contour { path: other, .. } = &b.kind else { panic!() };
+        let (path, other) = (front(&a.kind), front(&b.kind));
         assert_eq!(path, other);
         let expected = [(-0.01, -0.01), (0.01, -0.01), (0.01, 0.01), (-0.01, 0.01)];
         for (p, q) in path.flatten(0.0001).iter().zip(expected) {
@@ -67,10 +71,7 @@ fn svg_quadratic_smooth_relative_curves_and_compact_arc_flags_become_correct_cub
     );
     let shot = fixture(&svg, false);
     let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
-    let path = |n: &str| {
-        let DrawKind::Contour { path, .. } = &drawing.parts()[drawing.part(n).unwrap()].kind else { panic!() };
-        path
-    };
+    let path = |n: &str| front(&drawing.parts()[drawing.part(n).unwrap()].kind);
     let PathCommand::Cubic(a, b, end) = path("quadratic").commands()[1] else { panic!() };
     assert!((a.0 - 2. / 3.).abs() < 1e-12 && (a.1 + 4. / 3.).abs() < 1e-12);
     assert!((b.0 - 4. / 3.).abs() < 1e-12);
@@ -111,7 +112,7 @@ fn unsupported_svg_features_and_missing_bindings_fail_with_file_context() {
 }
 
 #[test]
-fn complete_svg_character_roundtrip_retains_bindings_masks_layers_and_source_curves() {
+fn complete_svg_character_roundtrip_retains_bindings_masks_marks_order_and_source_curves() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets").canonicalize().unwrap();
     let base = std::env::temp_dir().join(format!("mavian-svg-character-{}", std::process::id()));
     let script = base.with_extension("py");
@@ -147,9 +148,7 @@ shot=Shot(actors=[Actor(a),Actor(b)])
     for (a, b) in a.parts().iter().zip(b.parts()) {
         assert_eq!(a.name, b.name);
         assert_eq!(a.style, b.style);
-        let DrawKind::Contour { joint, end, orient, path, .. } = &a.kind else { panic!() };
-        let DrawKind::Contour { joint: bj, end: be, orient: bo, path: bp, .. } = &b.kind else { panic!() };
-        assert_eq!((joint, end, orient, path), (bj, be, bo, bp));
+        assert_eq!(format!("{:?}", a.kind), format!("{:?}", b.kind));
     }
 }
 
@@ -163,4 +162,58 @@ stroke-width="0.014" data-stroke-width="0.0084" data-line="0.6" d="M0 0L1 0L0 1Z
     let part = &shot.actors[0].model.drawing.as_ref().unwrap().parts()[0];
     assert_eq!(part.style.fill, Some(Paint::Color([1., 0., 0., 1.])));
     assert_eq!(part.style.line, 1.);
+}
+
+#[test]
+fn groups_pass_bindings_and_layers_down_and_circles_mark_outline_places() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 4 4" data-mavian-scale="1" data-mavian-origin="0 0">
+<g display="none"><circle data-joint="root" cx="0" cy="0" r="0.01"/><circle data-joint="tip" cx="0" cy="-1" r="0.01"/></g>
+<g data-bind="root tip" data-layer="limb">
+  <path id="sleeve" d="M-0.1 0.1 L0.1 0.1 L0.1 -1.1 L-0.1 -1.1 Z"/>
+  <path id="stripe" fill="none" stroke="black" stroke-width="0.007" d="M0 0 L0 -1"/>
+</g>
+<g display="none"><circle data-mark="cuff" data-of="sleeve" cx="0" cy="-1.1" r="0.01"/></g>
+</svg>"##;
+    let base = std::env::temp_dir().join(format!("mavian-svg-groups-{}", std::process::id()));
+    let (svg_file, script) = (base.with_extension("svg"), base.with_extension("py"));
+    std::fs::write(&svg_file, svg).unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            "from mavian import *\np=Projection.from_svg({:?})\nm=Model.from_projections('g',{{'root':None,'tip':'root'}},{{0:p,90:p}})\nshot=Shot(actors=[Actor(m)])\n",
+            svg_file.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let result = mavian_py::load_file(&script);
+    std::fs::remove_file(&svg_file).unwrap();
+    std::fs::remove_file(&script).unwrap();
+    let shot = result.unwrap().remove(0).1;
+    let model = &shot.actors[0].model;
+    let drawing = model.drawing.as_ref().unwrap();
+    let sleeve = &drawing.parts()[drawing.part("sleeve").unwrap()];
+    let DrawKind::Contour { bind, keys, .. } = &sleeve.kind else { panic!() };
+    assert_eq!(bind.len(), 2);
+    assert_eq!(drawing.layer(drawing.part("stripe").unwrap(), &model.rig), "limb");
+    let marks = keys[0].path.as_ref().unwrap().marks();
+    assert_eq!(marks.len(), 1);
+    assert!((marks[0].1.1 - 1.1).abs() < 1e-9, "mark positions are page coordinates relative to the first bound joint");
+    // later in the document draws later
+    let order = |n: &str| match &drawing.parts()[drawing.part(n).unwrap()].kind {
+        DrawKind::Contour { keys, .. } => keys[0].order,
+        _ => unreachable!(),
+    };
+    assert!(order("stripe") > order("sleeve"));
+}
+
+#[test]
+fn retired_attributes_are_rejected_with_a_hint() {
+    let base = std::env::temp_dir().join(format!("mavian-svg-legacy-{}", std::process::id()));
+    let (svg_file, script) = (base.with_extension("svg"), base.with_extension("py"));
+    std::fs::write(&svg_file, document(r##"<path id="a" data-bind="root" data-covered-by='["b"]' d="M0 0L1 0L0 1Z"/>"##)).unwrap();
+    std::fs::write(&script, format!("from mavian import *\np=Projection.from_svg({:?})\n", svg_file.to_string_lossy())).unwrap();
+    let error = mavian_py::load_file(&script).err().expect("retired attribute accepted");
+    std::fs::remove_file(&svg_file).unwrap();
+    std::fs::remove_file(&script).unwrap();
+    assert!(error.contains("covered-by") && error.contains("data-bind"), "{error}");
 }

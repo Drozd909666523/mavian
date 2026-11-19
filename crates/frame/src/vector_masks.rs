@@ -50,25 +50,6 @@ fn intersection(mut poly: Vec<P>, mask: &[P; 3]) -> Vec<P> {
     }
     poly
 }
-fn subtract(poly: Vec<P>, mask: &[P; 3]) -> Vec<Vec<P>> {
-    if !overlaps(&poly, mask) {
-        return vec![poly];
-    }
-    let sign = area(mask).signum();
-    let mut remaining = poly;
-    let mut out = Vec::new();
-    for i in 0..3 {
-        let outside = half(&remaining, mask[i], mask[(i + 1) % 3], sign, false);
-        if outside.len() >= 3 && area(&outside).abs() > 1e-7 {
-            out.push(outside);
-        }
-        remaining = half(&remaining, mask[i], mask[(i + 1) % 3], sign, true);
-        if remaining.len() < 3 {
-            break;
-        }
-    }
-    out
-}
 fn inside(p: Point2, triangles: &[[P; 3]]) -> bool {
     triangles.iter().any(|t| {
         let sign = area(t).signum();
@@ -105,7 +86,7 @@ pub(super) fn apply(
         let mut out = Vec::new();
         for t in vertices.as_chunks::<3>().0 {
             let style = specs[&t[0].id];
-            if style.clip.is_none() && style.covered_by.is_empty() {
+            if style.clip.is_none() {
                 out.extend_from_slice(t);
                 continue;
             }
@@ -130,11 +111,6 @@ pub(super) fn apply(
                     .filter(|p| p.len() >= 3 && area(p).abs() > 1e-7)
                     .collect();
             }
-            for name in &style.covered_by {
-                for mask in masks(name) {
-                    pieces = pieces.into_iter().flat_map(|p| subtract(p, mask)).collect();
-                }
-            }
             for p in pieces {
                 for i in 1..p.len() - 1 {
                     if area(&[p[0], p[i], p[i + 1]]).abs() <= 1e-7 {
@@ -156,7 +132,7 @@ pub(super) fn apply(
     let curves = b.curves.split_off(first_curve);
     for c in curves {
         let style = specs[&c.id];
-        if style.clip.is_none() && style.covered_by.is_empty() {
+        if style.clip.is_none() {
             b.curves.push(c);
             continue;
         }
@@ -166,7 +142,7 @@ pub(super) fn apply(
             .map(|p| {
                 cam.project(*p).is_none_or(|p| {
                     let point = (p.x, p.y);
-                    style.clip.as_ref().is_some_and(|n| !inside(point, masks(n))) || style.covered_by.iter().any(|n| inside(point, masks(n)))
+                    style.clip.as_ref().is_some_and(|n| !inside(point, masks(n)))
                 })
             })
             .collect();
@@ -202,14 +178,11 @@ pub(super) fn apply(
 mod tests {
     use super::*;
     #[test]
-    fn convex_subtraction_preserves_subject_area_outside_the_mask() {
+    fn clipping_keeps_only_the_overlap_with_the_mask() {
         let subject = vec![[0., 0., 1.], [2., 0., 1.], [0., 2., 1.]];
         let mask = [[0., 0., 2.], [1., 0., 2.], [0., 1., 2.]];
-        let pieces = subtract(subject.clone(), &mask);
-        let outside: f64 = pieces.iter().map(|p| area(p).abs()).sum();
         let overlap = intersection(subject, &mask);
-        assert!((outside - 3.).abs() < 1e-9);
         assert!((area(&overlap).abs() - 1.).abs() < 1e-9);
-        assert!(pieces.iter().flatten().all(|p| p[2] == 1.));
+        assert!(overlaps(&overlap, &mask));
     }
 }

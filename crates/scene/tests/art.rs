@@ -1,5 +1,5 @@
 use mavian_core::{ClockKind, Ease, Keys};
-use mavian_rig::{DrawKind, DrawPart, DrawStyle, Drawing, Joint, PathCommand as C, Rig, VectorPath};
+use mavian_rig::{DrawKind, DrawPart, DrawStyle, Drawing, Joint, Key, PathCommand as C, Rig, VectorPath};
 use mavian_scene::Art;
 use std::collections::BTreeMap;
 fn drawing() -> std::sync::Arc<Drawing> {
@@ -9,10 +9,9 @@ fn drawing() -> std::sync::Arc<Drawing> {
         vec![DrawPart {
             name: "face".into(),
             kind: DrawKind::Contour {
-                joint: 0,
-                end: None,
-                orient: None,
-                path: path.clone(),
+                bind: vec![0],
+                view: 0,
+                keys: vec![Key::new(0.0, 0.0, Some(path.clone()))],
                 morphs: BTreeMap::from([("smile".into(), path.clone())]),
                 variants: BTreeMap::from([("open".into(), path)]),
             },

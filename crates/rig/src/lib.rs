@@ -12,4 +12,5 @@ pub use model::{Face, Model, ModelError, Part};
 pub use rig::{Angles, Figure, Foot, Joint, Pose, PoseBuilder, Rig, RigError, Side};
 
 mod drawing;
-pub use drawing::{Point2,PathCommand,VectorPath,Paint,DrawStyle, DrawView,DrawKind,DrawPart,Drawing};
+mod shape;
+pub use drawing::{DrawKind, DrawPart, DrawStyle, Drawing, Key, Paint, PathCommand, Point2, Shape, VectorPath, view_basis};

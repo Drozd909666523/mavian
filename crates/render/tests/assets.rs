@@ -39,12 +39,12 @@ fn mesh_source_edits_invalidate_frame_cache_and_export_depth_tested_svg() {
 }
 #[test]
 fn vector_controls_invalidate_cache_and_svg_uses_projected_contours() {
-    use mavian_rig::{DrawKind,DrawPart,DrawStyle,Drawing,PathCommand as C,VectorPath};
+    use mavian_rig::{DrawKind,DrawPart,DrawStyle,Drawing,Key,PathCommand as C,VectorPath};
     use std::collections::BTreeMap;
     let mut m=model(1.0);m.parts.clear();
     let path=VectorPath::new(vec![C::Move((0.0,0.0)),C::Line((0.5,0.0)),C::Line((0.0,0.5)),C::Close]).unwrap();
     let target=VectorPath::new(vec![C::Move((0.0,0.0)),C::Line((0.7,0.0)),C::Line((0.0,0.5)),C::Close]).unwrap();
-    m.drawing=Some(Drawing::new(vec![DrawPart{name:"outline".into(),kind:DrawKind::Contour{joint:0,end:None,orient:None,path:path.clone(),morphs:BTreeMap::from([("wide".into(),target)]),variants:BTreeMap::from([("other".into(),path)])},style:DrawStyle::default()}],Vec::new(),&m.rig).unwrap());
+    m.drawing=Some(Drawing::new(vec![DrawPart{name:"outline".into(),kind:DrawKind::Contour{bind:vec![0],view:0,keys:vec![Key::new(0.0,0.0,Some(path.clone()))],morphs:BTreeMap::from([("wide".into(),target)]),variants:BTreeMap::from([("other".into(),path)])},style:DrawStyle::default()}],Vec::new(),&m.rig).unwrap());
     let mut shot=Shot{actors:vec![Actor::new(Arc::new(m))],size:(96,96),length:0.1,camera:CameraRig::Watch(Watch::new((0.3,0.6,3.0),(0.3,0.5,0.0))),..Shot::default()};
     let f=shot.frame(&shot.timeline(),0);let base=mavian_render::frame_key(&shot,&f);
     shot.actors[0].art.forms.insert("wide".into(),1.0.into());let wide=mavian_render::frame_key(&shot,&f);assert_ne!(base,wide);

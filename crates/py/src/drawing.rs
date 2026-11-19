@@ -1,17 +1,33 @@
-//! Python authoring for projected contours, ribbons and drawing controls.
+//! Python authoring of drawn parts: outlines with correspondence marks, views on
+//! a yaw x pitch grid, joint bindings, layers and replacement drawings.
 use super::*;
-use mavian_rig::{DrawKind, DrawPart, DrawStyle, Drawing, Paint, PathCommand, Rig, VectorPath};
+use mavian_rig::{DrawKind, DrawPart, DrawStyle, Drawing, Key, Paint, PathCommand, Point2, Rig, VectorPath};
 use std::collections::BTreeMap;
 #[pyclass(name = "Path", frozen)]
 #[derive(Clone)]
 pub struct PyVectorPath {
     commands: Vec<PathCommand>,
+    marks: Vec<(String, Point2)>,
+}
+impl PyVectorPath {
+    fn last(&self) -> Option<Point2> {
+        self.commands.iter().rev().find_map(|c| match c {
+            PathCommand::Move(p) | PathCommand::Line(p) | PathCommand::Cubic(_, _, p) => Some(*p),
+            PathCommand::Close => None,
+        })
+    }
+    pub(super) fn path(&self) -> PyResult<VectorPath> {
+        VectorPath::with_marks(self.commands.clone(), self.marks.clone()).map_err(|e| PyValueError::new_err(e.0))
+    }
+    pub(super) fn from_path(path: &VectorPath) -> Self {
+        Self { commands: path.commands().to_vec(), marks: path.marks().to_vec() }
+    }
 }
 #[pymethods]
 impl PyVectorPath {
     #[new]
     fn new() -> Self {
-        Self { commands: Vec::new() }
+        Self { commands: Vec::new(), marks: Vec::new() }
     }
     fn move_to(&self, x: f64, y: f64) -> Self {
         let mut p = self.clone();
@@ -32,6 +48,20 @@ impl PyVectorPath {
         let mut p = self.clone();
         p.commands.push(PathCommand::Close);
         p
+    }
+    /// Name a place on the outline that corresponds between views: at the
+    /// current point, or at the outline point nearest to `at`.
+    #[pyo3(signature=(name, at=None))]
+    fn mark(&self, name: String, at: Option<(f64, f64)>) -> PyResult<Self> {
+        let point = at.or_else(|| self.last()).ok_or_else(|| PyValueError::new_err("mark needs a point: draw first or pass at=(x, y)"))?;
+        let mut p = self.clone();
+        p.marks.retain(|(n, _)| n != &name);
+        p.marks.push((name, point));
+        Ok(p)
+    }
+    #[getter]
+    fn marks(&self) -> BTreeMap<String, (f64, f64)> {
+        self.marks.iter().cloned().collect()
     }
     #[staticmethod]
     #[pyo3(signature=(rx,ry,*,center=(0.0,0.0)))]
@@ -61,32 +91,24 @@ impl PyVectorPath {
         Ok(p.close())
     }
 }
-impl PyVectorPath {
-    pub(super) fn path(&self) -> PyResult<VectorPath> {
-        VectorPath::new(self.commands.clone()).map_err(|e| PyValueError::new_err(e.0))
-    }
-}
-fn style(fill: Option<&str>, line: f64, depth: f64) -> PyResult<DrawStyle> {
-    let fill = fill
-        .map(|s| match s {
-            "paper" => Ok(Paint::Paper),
-            "ink" => Ok(Paint::Ink),
-            _ => {
-                let hex = s.strip_prefix('#').ok_or_else(|| PyValueError::new_err("fill must be 'paper', 'ink', #RRGGBB or None"))?;
-                if hex.len() != 6 || !hex.is_ascii() {
-                    return Err(PyValueError::new_err("drawing fill must be #RRGGBB"));
-                }
-                let mut c = [0.0; 4];
-                c[3] = 1.0;
-                for i in 0..3 {
-                    c[i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| PyValueError::new_err("drawing fill must be #RRGGBB"))? as f32
-                        / 255.0;
-                }
-                Ok(Paint::Color(c))
+pub(super) fn paint(fill: Option<&str>) -> PyResult<Option<Paint>> {
+    fill.map(|s| match s {
+        "paper" => Ok(Paint::Paper),
+        "ink" => Ok(Paint::Ink),
+        _ => {
+            let hex = s.strip_prefix('#').ok_or_else(|| PyValueError::new_err("fill must be 'paper', 'ink', #RRGGBB or None"))?;
+            if hex.len() != 6 || !hex.is_ascii() {
+                return Err(PyValueError::new_err("drawing fill must be #RRGGBB"));
             }
-        })
-        .transpose()?;
-    Ok(DrawStyle { fill, line, depth, ..DrawStyle::default() })
+            let mut c = [0.0; 4];
+            c[3] = 1.0;
+            for i in 0..3 {
+                c[i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| PyValueError::new_err("drawing fill must be #RRGGBB"))? as f32 / 255.0;
+            }
+            Ok(Paint::Color(c))
+        }
+    })
+    .transpose()
 }
 fn paths(dict: Option<&Bound<'_, PyDict>>) -> PyResult<BTreeMap<String, VectorPath>> {
     dict.map_or_else(
@@ -94,29 +116,53 @@ fn paths(dict: Option<&Bound<'_, PyDict>>) -> PyResult<BTreeMap<String, VectorPa
         |d| d.iter().map(|(k, v)| Ok((k.extract::<String>()?, v.cast::<PyVectorPath>()?.get().path()?))).collect(),
     )
 }
+/// A view on the grid: a yaw number, (yaw, pitch), or front/right/back/left.
+pub(super) fn view_key(value: &Bound<'_, PyAny>) -> PyResult<(f64, f64)> {
+    if let Ok(s) = value.extract::<String>() {
+        return match s.as_str() {
+            "front" => Ok((0.0, 0.0)),
+            "right" => Ok((90.0, 0.0)),
+            "back" => Ok((-180.0, 0.0)),
+            "left" => Ok((-90.0, 0.0)),
+            _ => Err(PyValueError::new_err("views are front/right/back/left, a yaw in degrees or (yaw, pitch)")),
+        };
+    }
+    let (yaw, pitch) = if let Ok(v) = value.extract::<f64>() { (v, 0.0) } else { value.extract::<(f64, f64)>()? };
+    if !yaw.is_finite() || !pitch.is_finite() || !(-180.0..=180.0).contains(&yaw) || !(-90.0..=90.0).contains(&pitch) {
+        return Err(PyValueError::new_err("a view needs yaw in [-180,180] and pitch in [-90,90] degrees"));
+    }
+    Ok((if yaw == 180.0 { -180.0 } else { yaw }, pitch))
+}
+#[derive(Clone)]
+pub(super) struct SpecKey {
+    pub yaw: f64,
+    pub pitch: f64,
+    pub path: Option<VectorPath>,
+    pub bones: Option<Vec<Point2>>,
+    pub order: Option<f64>,
+    pub over: Vec<String>,
+}
 #[derive(Clone)]
 pub(super) enum SpecKind {
-    Contour {
-        joint: String,
-        end: Option<String>,
-        orient: Option<(String, String)>,
-        path: VectorPath,
-        morphs: BTreeMap<String, VectorPath>,
-        variants: BTreeMap<String, VectorPath>,
-    },
-    Ribbon {
-        joints: Vec<String>,
-        widths: Vec<f64>,
-    },
+    Contour { bind: Vec<String>, keys: Vec<SpecKey>, morphs: BTreeMap<String, VectorPath>, variants: BTreeMap<String, VectorPath> },
+    Ribbon { joints: Vec<String>, widths: Vec<f64> },
 }
 #[derive(Clone)]
 pub(super) struct Spec {
     pub name: String,
     pub kind: SpecKind,
     pub style: DrawStyle,
-    pub views: BTreeMap<i32, VectorPath>,
-    pub view_joint: Option<String>,
-    pub visible: Option<(f64, f64)>,
+    pub view: Option<String>,
+}
+fn bind_names(bind: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+    if let Ok(s) = bind.extract::<String>() {
+        return Ok(vec![s]);
+    }
+    let names: Vec<String> = bind.extract().map_err(|_| PyTypeError::new_err("bind is a joint name or a list of joint names"))?;
+    if names.is_empty() {
+        return Err(PyValueError::new_err("bind needs at least one joint"));
+    }
+    Ok(names)
 }
 #[pyclass(name = "Contour", frozen)]
 #[derive(Clone)]
@@ -125,50 +171,50 @@ pub struct PyContour {
 }
 #[pymethods]
 impl PyContour {
+    /// A drawn part. `path` is the front view (yaw 0, pitch 0); `keys` adds
+    /// views, `None` marks a view where the part is absent. Coordinates are
+    /// metres in that view, with the first bound joint at the origin, y up.
     #[new]
-    #[pyo3(signature=(name,joint,path,*,end=None,orient=None,fill=Some("paper"),line=0.6,depth=0.0,morphs=None,variants=None,views=None,view_joint=None,visible=None,frame=None,clip=None,covered_by=None,clip_to_frame=true,at=None,forward=0.0,root=None,grip=false))]
+    #[pyo3(signature=(name, bind, path=None, *, keys=None, view=None, layer=None, fill=Some("paper"), line=0.6, depth=0.0, morphs=None, variants=None, clip=None, root=None, grip=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         name: String,
-        joint: String,
-        path: &Bound<'_, PyVectorPath>,
-        end: Option<String>,
-        orient: Option<(String, String)>,
+        bind: &Bound<'_, PyAny>,
+        path: Option<&Bound<'_, PyVectorPath>>,
+        keys: Option<&Bound<'_, PyDict>>,
+        view: Option<String>,
+        layer: Option<String>,
         fill: Option<&str>,
         line: f64,
         depth: f64,
         morphs: Option<&Bound<'_, PyDict>>,
         variants: Option<&Bound<'_, PyDict>>,
-        views: Option<&Bound<'_, PyDict>>,
-        view_joint: Option<String>,
-        visible: Option<(f64, f64)>,
-        frame: Option<String>,
         clip: Option<String>,
-        covered_by: Option<Vec<String>>,
-        clip_to_frame: bool,
-        at: Option<(f64, f64)>,
-        forward: f64,
         root: Option<String>,
         grip: bool,
     ) -> PyResult<Self> {
-        let mut style = style(fill, line, depth)?;
-        style.clip = clip.or_else(|| if clip_to_frame { frame.clone() } else { None });
-        style.landmark = at.map(|(x, y)| [x, y, forward]).or_else(|| (forward != 0.0).then_some([0.0, 0.0, forward]));
-        style.root = root;
-        style.grip = grip;
-        style.frame = frame;
-        style.covered_by = covered_by.unwrap_or_default();
+        let mut views = Vec::new();
+        if let Some(p) = path {
+            views.push(SpecKey { yaw: 0.0, pitch: 0.0, path: Some(p.get().path()?), bones: None, order: None, over: Vec::new() });
+        }
+        for (k, v) in keys.iter().flat_map(|d| d.iter()) {
+            let (yaw, pitch) = view_key(&k)?;
+            if views.iter().any(|e: &SpecKey| e.yaw == yaw && e.pitch == pitch) {
+                return Err(PyValueError::new_err(format!("{name}: two drawings for yaw {yaw} pitch {pitch}")));
+            }
+            let path = if v.is_none() { None } else { Some(v.cast::<PyVectorPath>()?.get().path()?) };
+            views.push(SpecKey { yaw, pitch, path, bones: None, order: None, over: Vec::new() });
+        }
+        if views.iter().all(|k| k.path.is_none()) {
+            return Err(PyValueError::new_err(format!("{name}: give a path or at least one drawn view in keys")));
+        }
+        let style = DrawStyle { fill: paint(fill)?, line, depth, layer, clip, root, grip, ..DrawStyle::default() };
         Ok(Self {
             spec: Spec {
                 name,
-                views: views.map_or_else(
-                    || Ok(BTreeMap::new()),
-                    |d| d.iter().map(|(a, p)| Ok((a.extract::<i32>()?, p.cast::<PyVectorPath>()?.get().path()?))).collect::<PyResult<_>>(),
-                )?,
-                view_joint,
-                visible,
-                kind: SpecKind::Contour { joint, end, orient, path: path.get().path()?, morphs: paths(morphs)?, variants: paths(variants)? },
+                kind: SpecKind::Contour { bind: bind_names(bind)?, keys: views, morphs: paths(morphs)?, variants: paths(variants)? },
                 style,
+                view,
             },
         })
     }
@@ -181,7 +227,7 @@ pub struct PyRibbon {
 #[pymethods]
 impl PyRibbon {
     #[new]
-    #[pyo3(signature=(name,joints,widths,*,fill=Some("paper"),line=0.6,depth=0.0,root=None,foreshorten=0.0,covered_by=None))]
+    #[pyo3(signature=(name,joints,widths,*,fill=Some("paper"),line=0.6,depth=0.0,layer=None,root=None,foreshorten=0.0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         name: String,
@@ -190,15 +236,12 @@ impl PyRibbon {
         fill: Option<&str>,
         line: f64,
         depth: f64,
+        layer: Option<String>,
         root: Option<String>,
         foreshorten: f64,
-        covered_by: Option<Vec<String>>,
     ) -> PyResult<Self> {
-        let mut style = style(fill, line, depth)?;
-        style.root = root;
-        style.foreshorten = foreshorten;
-        style.covered_by = covered_by.unwrap_or_default();
-        Ok(Self { spec: Spec { name, kind: SpecKind::Ribbon { joints, widths }, style, views: BTreeMap::new(), view_joint: None, visible: None } })
+        let style = DrawStyle { fill: paint(fill)?, line, depth, layer, root, foreshorten, ..DrawStyle::default() };
+        Ok(Self { spec: Spec { name, kind: SpecKind::Ribbon { joints, widths }, style, view: None } })
     }
 }
 #[pyclass(name = "Drawing", frozen)]
@@ -208,6 +251,7 @@ pub struct PyDrawing {
 }
 #[pymethods]
 impl PyDrawing {
+    /// Parts in drawing order: within a layer a later part covers an earlier one.
     #[new]
     #[pyo3(signature=(parts,*,over=None))]
     fn new(parts: &Bound<'_, PyList>, over: Option<Vec<(String, String)>>) -> PyResult<Self> {
@@ -232,35 +276,34 @@ impl PyDrawing {
         let parts = self
             .parts
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(index, p)| {
                 let kind = match &p.kind {
-                    SpecKind::Contour { joint: j, end, orient, path, morphs, variants } => DrawKind::Contour {
-                        joint: joint(j)?,
-                        end: end.as_deref().map(joint).transpose()?,
-                        orient: orient.as_ref().map(|(a, b)| Ok::<_, PyErr>([joint(a)?, joint(b)?])).transpose()?,
-                        path: path.clone(),
-                        morphs: morphs.clone(),
-                        variants: variants.clone(),
-                    },
+                    SpecKind::Contour { bind, keys, morphs, variants } => {
+                        let bind = bind.iter().map(|j| joint(j)).collect::<PyResult<Vec<_>>>()?;
+                        DrawKind::Contour {
+                            view: p.view.as_deref().map(joint).transpose()?.unwrap_or(bind[0]),
+                            bind,
+                            keys: keys
+                                .iter()
+                                .map(|k| Key {
+                                    yaw: k.yaw,
+                                    pitch: k.pitch,
+                                    path: k.path.clone(),
+                                    bones: k.bones.clone(),
+                                    order: k.order.unwrap_or(index as f64),
+                                    over: k.over.clone(),
+                                })
+                                .collect(),
+                            morphs: morphs.clone(),
+                            variants: variants.clone(),
+                        }
+                    }
                     SpecKind::Ribbon { joints, widths } => {
                         DrawKind::Ribbon { joints: joints.iter().map(|j| joint(j)).collect::<PyResult<_>>()?, widths: widths.clone() }
                     }
                 };
-                let mut style = p.style.clone();
-                if !p.views.is_empty() || p.visible.is_some() {
-                    let anchor = match &kind {
-                        DrawKind::Contour { joint, .. } => *joint,
-                        _ => 0,
-                    };
-                    style.view = Some(mavian_rig::DrawView {
-                        joint: p.view_joint.as_deref().map(joint).transpose()?.unwrap_or(anchor),
-                        paths: p.views.clone(),
-                        visible: p.visible,
-                        presence: BTreeMap::new(),
-                        over: BTreeMap::new(),
-                    });
-                }
-                Ok(DrawPart { name: p.name.clone(), kind, style })
+                Ok(DrawPart { name: p.name.clone(), kind, style: p.style.clone() })
             })
             .collect::<PyResult<Vec<_>>>()?;
         Drawing::new(parts, self.over.clone(), rig).map_err(|e| PyValueError::new_err(e.0))

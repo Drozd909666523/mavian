@@ -1,8 +1,12 @@
-//! Whole-character registration from labelled orthographic drawings.
+//! A whole character from drawn pages, one page per view.
+//!
+//! Each page is a drawing of the character in one view: named parts in page
+//! coordinates plus joint marks. Front and one side give the 3D rest rig; every
+//! other page is free art: its joint marks only say where that page's parts hang.
 use super::*;
-use crate::drawing::{PyContour, PyDrawing, Spec, SpecKind};
-use mavian_core::{m, v3};
-use mavian_rig::{Joint, Paint, PathCommand, Point2, Rig, VectorPath};
+use crate::drawing::{PyContour, PyDrawing, PyVectorPath, Spec, SpecKey, SpecKind, view_key};
+use mavian_core::v3;
+use mavian_rig::{Joint, Paint, PathCommand, Point2, Rig, view_basis};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn error(message: impl Into<String>) -> PyErr {
@@ -17,37 +21,53 @@ pub struct PyProjection {
     over: Vec<(String, String)>,
 }
 
+impl PyProjection {
+    fn outline(part: &Spec) -> &mavian_rig::VectorPath {
+        let SpecKind::Contour { keys, .. } = &part.kind else { unreachable!("page parts are contours") };
+        keys[0].path.as_ref().unwrap()
+    }
+    fn bind(part: &Spec) -> &[String] {
+        let SpecKind::Contour { bind, .. } = &part.kind else { unreachable!("page parts are contours") };
+        bind
+    }
+}
+
 #[pymethods]
 impl PyProjection {
+    /// One drawn page. Part paths and joint marks share page coordinates in
+    /// metres, y up. Parts are listed in drawing order.
     #[new]
     #[pyo3(signature=(joints, parts, *, over=None))]
     fn new(joints: BTreeMap<String, Point2>, parts: Vec<Py<PyContour>>, over: Option<Vec<(String, String)>>, py: Python<'_>) -> PyResult<Self> {
         if joints.is_empty()
             || joints.iter().any(|(n, p)| n.is_empty() || !p.0.is_finite() || !p.1.is_finite() || p.0.abs() > 100. || p.1.abs() > 100.)
         {
-            return Err(error("a projection needs named finite joint marks in metres within +/-100"));
+            return Err(error("a page needs named finite joint marks in metres within +/-100"));
         }
         let parts: Vec<_> = parts.iter().map(|p| p.bind(py).get().spec.clone()).collect();
         let mut names = BTreeSet::new();
         for part in &parts {
             if part.name.is_empty() || !names.insert(&part.name) {
-                return Err(error("projection part names must be nonempty and unique"));
+                return Err(error("page part names must be nonempty and unique"));
             }
-            let SpecKind::Contour { morphs, variants, .. } = &part.kind else { unreachable!() };
-            if !part.views.is_empty()
-                || part.visible.is_some()
-                || !morphs.is_empty()
-                || !variants.is_empty()
-                || part.style.landmark.is_some()
-                || part.style.grip
-            {
+            let SpecKind::Contour { keys, morphs, variants, bind } = &part.kind else { unreachable!() };
+            if keys.len() != 1 || keys[0].yaw != 0.0 || keys[0].pitch != 0.0 || !morphs.is_empty() || !variants.is_empty() || part.style.grip {
                 return Err(error(format!(
-                    "{}: projection paths use page coordinates; nested views, morphs, variants, landmarks and grip glyphs are unsupported",
+                    "{}: a page part is one drawing in page coordinates; views, morphs, variants and grip drawings go elsewhere",
                     part.name
                 )));
             }
+            if let Some(j) = bind.iter().find(|j| !joints.contains_key(*j)) {
+                return Err(error(format!("{}: the page has no mark for bound joint '{j}'", part.name)));
+            }
         }
-        Ok(Self { joints, parts, over: over.unwrap_or_default() })
+        let over = over.unwrap_or_default();
+        for (a, b) in &over {
+            if a == b || !names.contains(a) || !names.contains(b) {
+                return Err(error(format!("page rule {a} over {b}: needs two distinct parts of this page")));
+            }
+        }
+        Ok(Self { joints, parts, over })
     }
     #[getter]
     fn joints(&self) -> BTreeMap<String, Point2> {
@@ -57,6 +77,11 @@ impl PyProjection {
     fn parts(&self) -> Vec<String> {
         self.parts.iter().map(|p| p.name.clone()).collect()
     }
+    /// A part's outline as drawn on this page.
+    fn path(&self, name: &str) -> PyResult<PyVectorPath> {
+        let part = self.parts.iter().find(|p| p.name == name).ok_or_else(|| error(format!("no part '{name}' on this page")))?;
+        Ok(PyVectorPath::from_path(Self::outline(part)))
+    }
     #[staticmethod]
     fn from_svg(py: Python<'_>, path: std::path::PathBuf) -> PyResult<Py<PyProjection>> {
         Ok(svg_module(py)?.getattr("load")?.call1((path,))?.extract()?)
@@ -64,9 +89,9 @@ impl PyProjection {
     fn to_svg(&self, py: Python<'_>, path: std::path::PathBuf) -> PyResult<()> {
         let parts = PyList::empty(py);
         for part in &self.parts {
-            let SpecKind::Contour { joint, end, orient, path, .. } = &part.kind else { unreachable!() };
             let data = PyDict::new(py);
-            let commands: Vec<_> = path
+            let outline = Self::outline(part);
+            let commands: Vec<_> = outline
                 .commands()
                 .iter()
                 .map(|c| match c {
@@ -84,18 +109,16 @@ impl PyProjection {
                 }
             });
             data.set_item("name", &part.name)?;
-            data.set_item("joint", joint)?;
-            data.set_item("end", end)?;
-            data.set_item("orient", orient)?;
+            data.set_item("bind", Self::bind(part))?;
             data.set_item("commands", commands)?;
+            data.set_item("marks", outline.marks().to_vec())?;
             data.set_item("fill", fill)?;
             data.set_item("line", part.style.line)?;
             data.set_item("depth", part.style.depth)?;
-            data.set_item("frame", &part.style.frame)?;
+            data.set_item("layer", &part.style.layer)?;
             data.set_item("root", &part.style.root)?;
             data.set_item("clip", &part.style.clip)?;
-            data.set_item("covered-by", &part.style.covered_by)?;
-            data.set_item("view-joint", &part.view_joint)?;
+            data.set_item("view", &part.view)?;
             parts.append(data)?;
         }
         svg_module(py)?.getattr("write")?.call1((path, &self.joints, parts, &self.over))?;
@@ -108,174 +131,96 @@ fn svg_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     PyModule::from_code(py, source.as_c_str(), c"mavian_svg_projection.py", c"mavian_svg_projection")
 }
 
-pub(super) fn angle(value: &Bound<'_, PyAny>) -> PyResult<i32> {
-    let n = if let Ok(s) = value.extract::<String>() {
-        match s.as_str() {
-            "front" => 0,
-            "right" => 90,
-            "back" => -180,
-            "left" => -90,
-            _ => return Err(error("projection views are front/right/back/left or integer camera azimuths")),
-        }
-    } else {
-        value.extract::<i32>()?
-    };
-    if !(-180..=180).contains(&n) {
-        return Err(error("projection azimuth must be in [-180,180] degrees"));
-    }
-    Ok(if n == 180 { -180 } else { n })
-}
-
-type Views = BTreeMap<i32, PyProjection>;
-fn views(input: &Bound<'_, PyDict>, tolerance: f64) -> PyResult<Views> {
-    if !tolerance.is_finite() || !(0.0..=0.05).contains(&tolerance) {
-        return Err(error("projection tolerance must be in [0,0.05] metres"));
-    }
-    let mut result = Views::new();
+type Pages = Vec<((f64, f64), PyProjection)>;
+fn pages(input: &Bound<'_, PyDict>) -> PyResult<Pages> {
+    let mut result: Pages = Vec::new();
     for (k, v) in input.iter() {
-        let a = angle(&k)?;
-        if result.insert(a, v.cast::<PyProjection>()?.get().clone()).is_some() {
-            return Err(error("duplicate projection angle (back and 180 denote the same view)"));
+        let at = view_key(&k)?;
+        if result.iter().any(|(a, _)| *a == at) {
+            return Err(error(format!("two pages for yaw {} pitch {} (back and 180 are the same view)", at.0, at.1)));
         }
+        result.push((at, v.cast::<PyProjection>()?.get().clone()));
     }
-    for (a, name) in [(0, "front"), (90, "right"), (-180, "back"), (-90, "left")] {
-        if !result.contains_key(&a) {
-            return Err(error(format!("missing {name} projection; supply all four sides explicitly")));
-        }
+    if !result.iter().any(|(a, _)| *a == (0.0, 0.0)) {
+        return Err(error("the front page (yaw 0, pitch 0) is required"));
     }
-    reconstruct(&result, tolerance)?;
+    result.sort_by(|a, b| a.0.1.total_cmp(&b.0.1).then(a.0.0.total_cmp(&b.0.0)));
     Ok(result)
 }
 
-fn reconstruct(views: &Views, tolerance: f64) -> PyResult<BTreeMap<String, Vec3>> {
-    let front = &views[&0];
-    let names: BTreeSet<_> = front.joints.keys().collect();
-    if views.values().any(|p| p.joints.keys().collect::<BTreeSet<_>>() != names) {
-        return Err(error("all projections must contain the same named joint marks, including hidden joints"));
+/// The 3D rest positions: x and y from the front page, depth from a side page.
+fn reconstruct(pages: &Pages, tolerance: f64) -> PyResult<BTreeMap<String, Vec3>> {
+    if !tolerance.is_finite() || !(0.0..=0.5).contains(&tolerance) {
+        return Err(error("page tolerance must be in [0,0.5] metres"));
     }
+    let page = |at: (f64, f64)| pages.iter().find(|(a, _)| *a == at).map(|(_, p)| p);
+    let front = page((0.0, 0.0)).unwrap();
+    let (side, sign) = match (page((90.0, 0.0)), page((-90.0, 0.0))) {
+        (Some(p), _) => (p, -1.0),
+        (None, Some(p)) => (p, 1.0),
+        _ => return Err(error("a side page (right or left) is required to build the rig")),
+    };
     let mut result = BTreeMap::new();
     for (name, &(x, y)) in &front.joints {
-        let z = -views[&90].joints[name].0;
-        for (a, p) in views {
-            let r = (*a as f64).to_radians();
-            let expected = (x * m::cos(r) - z * m::sin(r), y);
-            let actual = p.joints[name];
-            if (actual.0 - expected.0).abs() > tolerance + 1e-9 || (actual.1 - expected.1).abs() > tolerance + 1e-9 {
-                return Err(error(format!(
-                    "joint {name} disagrees in projection {a}: expected ({:.5},{:.5}), got ({:.5},{:.5}); tolerance {tolerance} m",
-                    expected.0, expected.1, actual.0, actual.1
-                )));
-            }
+        let s = side.joints.get(name).ok_or_else(|| error(format!("the side page has no mark for joint '{name}'")))?;
+        if (s.1 - y).abs() > tolerance + 1e-9 {
+            return Err(error(format!(
+                "joint {name} stands at height {y:.4} on the front page and {:.4} on the side page; tolerance {tolerance} m",
+                s.1
+            )));
         }
-        result.insert(name.clone(), v3(x, y, z));
+        result.insert(name.clone(), v3(x, y, sign * s.0));
     }
     Ok(result)
 }
 
-fn map_path(path: &VectorPath, f: impl Fn(Point2) -> Point2) -> PyResult<VectorPath> {
-    VectorPath::new(
-        path.commands()
-            .iter()
-            .map(|c| match c {
-                PathCommand::Move(p) => PathCommand::Move(f(*p)),
-                PathCommand::Line(p) => PathCommand::Line(f(*p)),
-                PathCommand::Cubic(a, b, c) => PathCommand::Cubic(f(*a), f(*b), f(*c)),
-                PathCommand::Close => PathCommand::Close,
-            })
-            .collect(),
-    )
-    .map_err(|e| error(e.0))
+fn same_style(a: &Spec, b: &Spec) -> bool {
+    a.style == b.style && a.view == b.view && PyProjection::bind(a) == PyProjection::bind(b)
 }
 
-fn registered(part: &Spec, projection: &PyProjection) -> PyResult<VectorPath> {
-    let frame = if let Some(name) = &part.style.frame {
-        projection
-            .parts
-            .iter()
-            .find(|p| &p.name == name)
-            .ok_or_else(|| error(format!("{}: shared frame {name} missing from this projection", part.name)))?
-    } else {
-        part
-    };
-    let SpecKind::Contour { joint, end, orient, .. } = &frame.kind else { unreachable!() };
-    let mark = |n: &str| projection.joints.get(n).copied().ok_or_else(|| error(format!("{}: missing projection joint {n}", part.name)));
-    let origin = mark(joint)?;
-    let (axis, span) = if let Some(e) = end {
-        let e = mark(e)?;
-        ((e.0 - origin.0, e.1 - origin.1), true)
-    } else if let Some((a, b)) = orient {
-        let (a, b) = (mark(a)?, mark(b)?);
-        ((b.0 - a.0, b.1 - a.1), false)
-    } else {
-        ((0., 1.), false)
-    };
-    let length = m::hypot(axis.0, axis.1);
-    if length < 1e-6 {
-        return Err(error(format!("{}: projected binding axis is degenerate; use a nondegenerate reference pose", part.name)));
-    }
-    let up = (axis.0 / length, axis.1 / length);
-    let right = (up.1, -up.0);
-    let SpecKind::Contour { path, .. } = &part.kind else { unreachable!() };
-    map_path(path, |p| {
-        let d = (p.0 - origin.0, p.1 - origin.1);
-        (d.0 * right.0 + d.1 * right.1, (d.0 * up.0 + d.1 * up.1) / if span { length } else { 1. })
-    })
-}
-
-fn binding_matches(a: &Spec, b: &Spec) -> bool {
-    match (&a.kind, &b.kind) {
-        (SpecKind::Contour { joint: aj, end: ae, orient: ao, .. }, SpecKind::Contour { joint: bj, end: be, orient: bo, .. }) => {
-            aj == bj && ae == be && ao == bo && a.style == b.style && a.view_joint == b.view_joint
+/// Turn pages into one drawing: every part gets a key per page, absent where
+/// the page lacks it; its draw order and cover rules come from that page.
+fn compile(pages: &Pages, rig: &Rig, overlays: Option<&Bound<'_, PyDrawing>>) -> PyResult<Arc<mavian_rig::Drawing>> {
+    let front = &pages.iter().find(|(a, _)| *a == (0.0, 0.0)).unwrap().1;
+    let mut order: Vec<String> = front.parts.iter().map(|p| p.name.clone()).collect();
+    for (_, page) in pages {
+        for p in &page.parts {
+            if !order.contains(&p.name) {
+                order.push(p.name.clone());
+            }
         }
-        _ => false,
     }
-}
-
-fn compile(views: &Views, rig: &Rig, overlays: Option<&Bound<'_, PyDrawing>>) -> PyResult<Arc<mavian_rig::Drawing>> {
-    let names: BTreeSet<_> = views.values().flat_map(|p| p.parts.iter().map(|p| p.name.clone())).collect();
     let mut specs = Vec::new();
-    let mut controls = Vec::new();
-    // Front ordering is retained; remaining named parts follow deterministically.
-    let mut order: Vec<_> = views[&0].parts.iter().map(|p| p.name.clone()).collect();
-    order.extend(names.into_iter().filter(|n| !views[&0].parts.iter().any(|p| &p.name == n)));
     for name in order {
-        let available: Vec<_> = views.iter().filter_map(|(a, p)| p.parts.iter().find(|s| s.name == name).map(|s| (*a, p, s))).collect();
-        let (_, _, first) = available.iter().find(|(a, _, _)| *a == 0).unwrap_or(&available[0]);
-        let mut spec = (*first).clone();
-        if available.iter().any(|(_, _, p)| !binding_matches(first, p)) {
-            return Err(error(format!("{name}: joint binding, material and masks must agree across projections")));
-        }
-        let mut paths = BTreeMap::new();
-        for (a, projection, part) in &available {
-            paths.insert(*a, registered(part, projection)?);
-        }
-        let base = paths.get(&0).unwrap_or_else(|| paths.values().next().unwrap()).clone();
-        let authored = paths.clone();
-        let mut presence = BTreeMap::new();
-        let mut over = BTreeMap::new();
-        for (a, projection) in views {
-            presence.insert(*a, if paths.contains_key(a) { 1.0 } else { 0.0 });
-            if !paths.contains_key(a) {
-                let (_, path) = authored.iter().min_by_key(|(k, _)| (a - *k + 180).rem_euclid(360).abs_diff(180)).unwrap();
-                paths.insert(*a, path.clone());
+        let first = pages.iter().find_map(|(_, p)| p.parts.iter().find(|s| s.name == name)).unwrap();
+        let mut keys = Vec::new();
+        for ((yaw, pitch), page) in pages {
+            let Some((index, part)) = page.parts.iter().enumerate().find(|(_, s)| s.name == name) else {
+                keys.push(SpecKey { yaw: *yaw, pitch: *pitch, path: None, bones: None, order: None, over: Vec::new() });
+                continue;
+            };
+            if !same_style(first, part) {
+                return Err(error(format!("{name}: binding, layer, fill, line and masks must agree on every page (page yaw {yaw} pitch {pitch})")));
             }
-            let mut below = Vec::new();
-            for (above, b) in &projection.over {
-                if !projection.parts.iter().any(|p| &p.name == above) || !projection.parts.iter().any(|p| &p.name == b) || above == b {
-                    return Err(error(format!("projection {a}: overlap rules require two distinct present parts")));
-                }
-                if above == &name {
-                    below.push(b.clone());
-                }
-            }
-            over.insert(*a, below);
+            let bind = PyProjection::bind(part);
+            let origin = page.joints[&bind[0]];
+            let local = |p: Point2| (p.0 - origin.0, p.1 - origin.1);
+            keys.push(SpecKey {
+                yaw: *yaw,
+                pitch: *pitch,
+                path: Some(PyProjection::outline(part).map(local)),
+                bones: Some(bind.iter().map(|j| local(page.joints[j])).collect()),
+                order: Some(index as f64),
+                over: page.over.iter().filter(|(a, _)| a == &name).map(|(_, b)| b.clone()).collect(),
+            });
         }
-        if let SpecKind::Contour { path, .. } = &mut spec.kind {
-            *path = base;
-        }
-        spec.views = paths;
-        specs.push(spec);
-        controls.push((presence, over));
+        let SpecKind::Contour { bind, .. } = &first.kind else { unreachable!() };
+        specs.push(Spec {
+            name,
+            kind: SpecKind::Contour { bind: bind.clone(), keys, morphs: BTreeMap::new(), variants: BTreeMap::new() },
+            style: first.style.clone(),
+            view: first.view.clone(),
+        });
     }
     let over = if let Some(overlays) = overlays {
         specs.extend(overlays.get().parts.clone());
@@ -283,29 +228,17 @@ fn compile(views: &Views, rig: &Rig, overlays: Option<&Bound<'_, PyDrawing>>) ->
     } else {
         Vec::new()
     };
-    let drawing = PyDrawing { parts: specs, over: over.clone() }.resolve(rig)?;
-    let mut parts = drawing.parts().to_vec();
-    for (p, (presence, over)) in parts.iter_mut().zip(controls) {
-        let view = p.style.view.as_mut().expect("compiled projection keys");
-        view.presence = presence;
-        view.over = over;
-    }
-    mavian_rig::Drawing::new(parts, over, rig).map_err(|e| error(e.0))
+    PyDrawing { parts: specs, over }.resolve(rig)
 }
 
 pub(super) fn with_projections(
     model: &Model,
     input: &Bound<'_, PyDict>,
-    tolerance: f64,
     overlays: Option<&Bound<'_, PyDrawing>>,
 ) -> PyResult<PyModel> {
-    let views = views(input, tolerance)?;
-    let expected: BTreeSet<_> = model.rig.joints().iter().map(|j| j.name.as_str()).collect();
-    if views[&0].joints.keys().map(String::as_str).collect::<BTreeSet<_>>() != expected {
-        return Err(error("projection joint marks must match the template rig's joint names exactly"));
-    }
+    let pages = pages(input)?;
     let mut result = model.clone();
-    result.drawing = Some(compile(&views, &result.rig, overlays)?);
+    result.drawing = Some(compile(&pages, &result.rig, overlays)?);
     result.validate().map_err(|e| error(e.0))?;
     Ok(PyModel { model: Arc::new(result) })
 }
@@ -322,14 +255,14 @@ pub(super) fn from_projections(
     if !shadow.is_finite() || !(0.0..=5.0).contains(&shadow) {
         return Err(error("shadow radius must be in [0,5] metres"));
     }
-    let views = views(input, tolerance)?;
-    let positions = reconstruct(&views, tolerance)?;
+    let pages = pages(input)?;
+    let positions = reconstruct(&pages, tolerance)?;
     let mut pending = parents.iter().map(|(n, p)| Ok((n.extract::<String>()?, p.extract::<Option<String>>()?))).collect::<PyResult<Vec<_>>>()?;
     if pending.len() != positions.len()
         || pending.iter().any(|(n, _)| !positions.contains_key(n))
         || pending.iter().filter(|(_, p)| p.is_none()).count() != 1
     {
-        return Err(error("parents must name every projection joint and exactly one root"));
+        return Err(error("parents must name every joint marked on the front page and exactly one root"));
     }
     let mut built = BTreeSet::new();
     let mut joints = Vec::new();
@@ -380,14 +313,17 @@ pub(super) fn from_projections(
     let mut model = Model::new(name, rig, Vec::new());
     model.shadow = shadow;
     model.add_pose("rest", rest).map_err(|e| error(e.0))?;
-    model.drawing = Some(compile(&views, &model.rig, overlays)?);
+    model.drawing = Some(compile(&pages, &model.rig, overlays)?);
     model.validate().map_err(|e| error(e.0))?;
     Ok(PyModel { model: Arc::new(model) })
 }
 
+/// Joint positions of a pose seen orthographically in a view, page coordinates.
 pub(super) fn joint_marks(model: &Model, view: &Bound<'_, PyAny>, pose: Option<&str>) -> PyResult<BTreeMap<String, Point2>> {
-    let r = (angle(view)? as f64).to_radians();
+    let (yaw, pitch) = view_key(view)?;
+    let (r, u) = view_basis(yaw, pitch);
     let pose = model.pose(pose.unwrap_or(&model.rest)).map_err(|e| error(e.0))?;
     let (points, _) = model.rig.fk(pose, 0., 1.);
-    Ok(model.rig.joints().iter().zip(points).map(|(j, p)| (j.name.clone(), (p.x * m::cos(r) - p.z * m::sin(r), p.y))).collect())
+    let dot = |p: Vec3, a: [f64; 3]| p.x * a[0] + p.y * a[1] + p.z * a[2];
+    Ok(model.rig.joints().iter().zip(points).map(|(j, p)| (j.name.clone(), (dot(p, r), dot(p, u)))).collect())
 }

@@ -17,9 +17,10 @@ hand-drawn line variation and stylized effects.
 
 - **Rigged characters:** built-in stick figure, mannequin and fighter models;
   reusable poses, pose tracks, walking, jumps and foot planting.
-- **Vector characters:** projected 2D contours and joint-following ribbons,
-  continuous shape controls and explicit replacement drawings; no authored
-  3D surface or skin weights are required.
+- **Vector characters:** drawn views on a yaw x pitch grid blended without
+  collapse, correspondence marks, limbs bent along joint chains, layers by
+  drawing order, shape channels and replacement drawings; whole characters
+  from editable SVG pages. No 3D surface or skin weights are required.
 - **Custom assets:** code-authored triangle meshes and glTF/GLB geometry,
   node hierarchies, rigid attachments, flat materials and four-weight skinning.
 - **Object interactions:** grabbing, carrying, placing and pushing props;
@@ -154,348 +155,103 @@ Select a variant with `-v`, or render every variant with `--all`:
 
 ## Draw a vector character
 
-### Build a complete character from projections
+A vector character is a drawing first. The rig only supplies two things: the
+angle at which the camera sees each joint, and where the joints are on screen.
+Nothing in a drawing moves the rig, a contact or a prop.
 
-```sh
-./target/release/mavian render shots/projections.py --all
+### Parts, views and blending
+
+```python
+from mavian import MANNEQUIN, Contour, Drawing, Path
+
+head = Contour("head", "head", keys={
+    "front": front_head, "right": right_profile, "back": back_head, "left": left_profile,
+    (0, 40): head_from_above,              # (yaw, pitch): seen from above
+})
+eye = Contour("eye_l", "head", keys={0: eye_front, 45: eye_turned, -90: None})  # None: absent
+model = MANNEQUIN.with_drawing(Drawing([head, eye]))
 ```
 
-[The character asset](assets/projection_character.py) loads editable SVG
-drawings with named joint marks and body parts. It supplies front, right, back,
-left and four three-quarter pages; authors supply only 2D coordinates and paths.
-[The shot](shots/projections.py) demonstrates a full turn, waving/crouching,
-four simultaneous views, and cup interaction using an existing motion rig.
-The new character contains no authored mesh, skin weights or ribbon limbs.
+- A part is drawn in one or more **views** on a yaw x pitch grid. Yaw 0 is the
+  view joint's front, 90 its right side (`"right"`), -90/`"left"`, -180/`"back"`;
+  positive pitch looks from above. The view joint defaults to the first bound
+  joint; `view="chest"` picks another.
+- Between views the outline is **blended by edge direction and length**, not by
+  point positions, so a turning shape keeps its size instead of collapsing at
+  45 degrees. Keys may be drawn with any number and kind of nodes.
+- **Marks** tell which places correspond between views:
+  `Path().move_to(...).line_to(...).mark("toe")`, or `.mark("heel", at=(x, y))`
+  for the outline point nearest to `(x, y)`. Every view of a part needs the same
+  marks in the same order around the outline. Without marks, the path start is
+  the only correspondence. Sharp corners stay sharp.
+- A view set to `None` hides the part: it disappears halfway between a drawn and
+  an absent view.
 
-Each `Projection(joints, parts, over=...)` is a whole drawing in **metres**, X
-right and Y up, with a shared origin, scale and reference pose across pages.
-`joints` maps names to marked `(x,y)` positions, including hidden joints.
-`parts` contains named `Contour` paths in the page's absolute coordinates.
-Bindings (`joint`, `end`, `orient`, `frame`) identify which marks carry a part;
-the compiler calculates local coordinates and all per-part angular paths.
+### Binding and layers
+
+- `Contour(name, "head", path)` follows one joint: the drawing turns with the
+  joint's up axis on screen.
+- `Contour(name, ["arm_l", "elbow_l", "hand_l"], path)` binds a chain. One drawn
+  limb bends with the chain: each outline point follows the nearby bone segments,
+  along the bone by fraction and across it in metres.
+- Coordinates are metres in the view, y up, with the first bound joint at the
+  origin. For a stock rig, the chain's rest positions in each view come from the
+  rig; on a drawn page they come from the page's joint marks.
+- Parts of one **layer** cover each other in drawing order, whatever their depth.
+  The layer defaults to the first bound joint's name; set `layer="body"` to group
+  parts. Between layers the actual depth decides, per pixel, so crossing limbs
+  sort themselves.
+- `Drawing(parts, over=[("head", "neck")])` adds explicit rules across layers.
+  `clip="head"` shows a part only inside another part's fill; `root="body"` joins
+  same-colour parts without a seam.
+- `morphs={"smile": target}` adds a shape channel driven by `Actor(forms=...)`;
+  `variants={"fist": drawing}` is a replacement drawing switched by
+  `Actor(drawings=...)`. `grip=True` draws a hand detail only while that hand
+  holds a prop.
+
+`Ribbon(name, joints, widths)` remains as a quick procedural limb.
+
+### A whole character from drawn pages
 
 ```python
 from mavian import Model, Projection
 
-projections = {
-    "front": Projection(front_marks, front_parts),
-    "right": Projection(right_marks, right_parts),
-    "back": Projection(back_marks, back_parts),
-    "left": Projection(left_marks, left_parts),
-}
-model = Model.from_projections(
-    "hero", parents, projections,
-    feet=[("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")],
-    shadow=0.28,
-)
+pages = {angle: Projection.from_svg(f"assets/projection_{name}.svg")
+         for angle, name in {0: "front", 90: "right", -180: "back", -90: "left",
+                             45: "right_front", -45: "left_front", 135: "right_back", -135: "left_back"}.items()}
+hero = Model.from_projections("hero", PARENTS, pages, feet=[("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")])
+dressed = MANNEQUIN.with_projections(pages)   # the same art on the stock rig
 ```
 
-Here the mark dictionaries, contour lists and `parents` mapping are authored
-input; the linked asset is a complete runnable example. `parents` maps every
-joint name to its parent, with one `None` root; input order need not be sorted.
-The compiler recovers rest joint X/Y from the front and depth from the right
-view, then derives local bone offsets. All four sides are required explicitly;
-the left side is not silently assumed symmetric. Additional integer azimuths
-in `[-180,180]` supply corrective views. Angles are **camera azimuths**: right
-means a camera on the character's +X side. The coordinate conventions are
-front `(x,y)`, right `(-z,y)`, back `(-x,y)`, left `(z,y)`. Mark consistency
-is checked across every view, with a default `tolerance=0.002` metres. Invalid
-marks, mismatched bindings/materials, winding or path commands fail at loading.
+Each page is one view of the whole character, keyed by yaw or `(yaw, pitch)`.
+The front and one side page build the 3D rest rig (x, y from the front, depth
+from the side; joint heights must agree within `tolerance`, default 2 cm). Every
+other page is free art: its joint marks only say where that page's parts hang.
+A part missing from a page is absent in that view.
 
-For an existing motion/contact rig, use:
+### Page format (SVG)
 
-```python
-from mavian import MANNEQUIN
+Draw pages in any editor that writes plain SVG (Inkscape works).
 
-model = MANNEQUIN.with_projections(projections)
-blank_front_marks = MANNEQUIN.projection_joints("front", pose="stand")
-```
-
-`with_projections` registers the drawings on the existing joint spans, retaining
-that rig's dimensions, poses, feet and physical proxies. It requires the same
-joint names; it does not resize the skeleton to match the source pages.
-`from_projections` instead builds a new rig with a `rest` pose from the marks;
-its joint axes use the normal generic joint conventions and `_l`/`_r` side
-signs. Named foot lengths are derived from the reconstructed heel/toe marks.
-The new rig has no inferred collision volumes. Use a suitable template for
-existing interactions, or supply physical proxies separately through the
-lower-level model APIs.
-
-Corresponding parts must use the same path commands, binding, material and masks
-in every supplied view. Omit an invisible part from that page: presence blends
-cyclically between views, shrinking about the interpolated path centre; at an
-absent key it emits no geometry. Shared head/body frames keep details together,
-while masks and same-color roots join the assembled drawing. A page's `over`
-pairs apply at its nearest view key, with the ordinary depth bias; the engine
-does not infer painter order from list order. Split articulated limbs at their
-joints so each path follows its bone. Root joins on spanning contours trim only
-near the attachment, preserving distal crossing outlines.
-
-Optional `overlays=Drawing(...)` adds low-level morphs, replacements or
-contact-owned finger paths to either constructor. Overlays may reference the
-compiled parts in masks/roots. The interaction variant uses this for `grip=True`
-details without manually timing their visibility. `shadow=0.0` is the new-model
-default; a supplied value sets its ground shadow radius in metres.
-
-This workflow compiles **labelled vector projections**. It does not segment a
-PNG, interpret arbitrary unlabelled SVG documents, reconstruct a continuous body surface, or
-infer hidden-side artwork. Intermediate views blend authored paths; pitch,
-extreme perspective and new silhouettes may need extra drawing controls.
-
-### Edit the projection artwork as SVG
-
-The example's artwork lives in eight SVG files, including
-[front](assets/projection_front.svg), [right](assets/projection_right.svg),
-[back](assets/projection_back.svg) and [left](assets/projection_left.svg).
-Open a file in a vector editor, edit its paths and retain the binding metadata.
-The Python asset contains the hierarchy, pose definitions and grip overlay;
-the SVG files are the source of the static contours, joint marks and view rules.
-The editor shows the overlapping source parts. The engine applies the masks,
-root joins and view rules when assembling the rendered character.
-
-```python
-from mavian import Projection
-
-front = Projection.from_svg("assets/projection_front.svg")
-front.to_svg("front.svg")  # Export a labelled, editable page.
-```
-
-`Projection.from_svg(path)` reads one page. Feed the loaded pages into either
-model constructor above. It also accepts ordinary SVG geometry in numeric user
-units: paths, circles, ellipses, rectangles without rounded corners, polygons,
-polylines and lines. Paths support absolute/relative `M L H V C S Q T A Z`,
-implicit repeated groups and compact arc flags. Quadratics and elliptical arcs
-become cubics; arcs use segments of at most 90 degrees and are approximations.
-Nested groups and matrix/translate/scale/rotate/skew transforms apply to both
-art and joint marks, following [SVG path](https://www.w3.org/TR/SVG11/paths.html)
-and [transform](https://www.w3.org/TR/SVG11/coords.html#TransformAttribute) conventions.
-
-The metadata contract is explicit:
-
-| Attribute | Meaning |
+| Markup | Meaning |
 | --- | --- |
-| `id`, `data-bind` on a shape | Stable part name and attachment joint |
-| `data-joint` on a circle | Joint mark name; `cx/cy` locate it, even in a hidden mark layer |
-| `data-end` | Second joint for a spanning contour |
-| `data-orient` | JSON pair of joints defining the point contour's up axis |
-| `data-frame`, `data-root`, `data-clip` | Shared frame, same-fill join and silhouette clip |
-| `data-covered-by` | JSON array of covering part names |
-| `data-view-joint` | Joint whose local viewing angle selects this part's view |
-| `data-depth` | Render-only depth offset in metres |
-| `data-clip-to-frame="false"` | Allow a shared-frame feature beyond its frame's silhouette |
-| `data-over` on the root | JSON array of directed `[above,below]` part-name pairs |
+| `id` on a shape | Part name, the same on every page |
+| `data-bind="elbow_l"` or `"arm_l elbow_l hand_l"` | Joint or joint chain; inherited from enclosing groups |
+| `data-layer="body"` | Layer; inherited from groups. Document order is draw order |
+| `<circle data-joint="elbow_l">` | Joint mark |
+| `<circle data-mark="toe" data-of="shoe_l">` | Correspondence mark on a part's outline |
+| `data-clip`, `data-root` | Clip to another part, seamless same-fill join |
+| `data-view` | View joint |
+| `data-over='[["head","neck"]]'` on the root | Cover rules across layers for this page |
+| `data-guide="true"` | Ignored helper art |
 
-For example, a binding and mark can be written as:
-
-```xml
-<path id="forearm_l" data-bind="elbow_l" data-end="hand_l"
-      fill="#577f86" d="M 200 400 L 240 400 L 240 650 L 200 650 Z"/>
-<circle data-joint="elbow_l" cx="220" cy="400" r="3"/>
-```
-
-The root requires a finite positive `viewBox`. `data-mavian-scale` sets metres
-per SVG user unit (default `0.001`), and `data-mavian-origin="x y"` marks world
-XY zero in page coordinates (default: viewBox bottom centre). The loader flips
-SVG's downward Y axis. Exported example pages explicitly use scale 1 and origin
-`0 0`, preserving their metre coordinates; changing the display viewBox alone
-does not move those marks. All sides must use consistent scale/origin/reference
-pose, as checked by the model compiler.
-
-Flat fills support `#RGB`, `#RRGGBB`, black, white and none, including inherited
-inline styles. Edit the ordinary SVG `fill` to change a colour. Optional
-`data-fill="paper"` or `"ink"` keeps a theme binding instead. Strokes use the
-scene's ink and round drawing style; individual SVG stroke colours/caps/joins
-are not reproduced. Width is converted to a line multiplier against the root's
-`data-mavian-line-width` (default `0.014` m); nonuniform transforms use the square
-root of the absolute determinant for this scalar width approximation. An
-explicit `data-line` supplies the multiplier for an enabled stroke. Exports include an original-width
-hint to preserve it exactly while unchanged; editing `stroke-width`, disabling
-stroke or rescaling exported geometry makes the visible SVG width authoritative.
-
-Keep hidden joints in a separate layer. Unbound visible geometry fails loading;
-tag non-art guides with `data-guide="true"`. A hidden part is omitted from that
-page. The importer rejects compound paths, CSS stylesheets, gradients, opacity,
-SVG masks/clips/filters, dashes, images, text and `use` instances; split subpaths
-into named parts and use Projection masks instead. Errors include the filename.
-This is a labelled character-art subset, not a general SVG renderer or automatic
-segmentation tool.
-
-### Lower-level drawing controls
-
-```sh
-./target/release/mavian render shots/vector.py --all
-```
-
-The main scene and `profile` variant grab and place a cup. `poses` demonstrates
-bending, waving and shape controls on held drawings; `flat` is a separate
-character authored entirely with XY joint offsets and vector paths. `turn`
-rotates the character through 360 degrees with authored front/side/back paths.
-
-Attach a drawing to an existing motion/contact rig:
-
-```python
-from mavian import MANNEQUIN, Actor, Contour, Drawing, Path, Ribbon, keys
-
-head = Path.ellipse(0.18, 0.21)
-wide_head = Path.ellipse(0.23, 0.21)
-fist = Path.polygon([(-0.05, -0.04), (0.05, -0.04), (0.05, 0.04), (-0.05, 0.04)])
-appearance = Drawing([
-    Ribbon("arm", ["arm_r", "elbow_r", "hand_r"], [0.05, 0.045, 0.035], fill="#e4b18b"),
-    Contour("hand", "hand_r", Path.ellipse(0.045, 0.05), fill="#e4b18b", variants={"fist": fist}),
-    Contour("head", "head", head, fill="#e4b18b", morphs={"wide": wide_head}),
-], over=[("hand", "arm")])
-model = MANNEQUIN.with_drawing(appearance)
-hero = Actor(model, forms={"wide": keys({0.0: 0.0, 1.0: 1.0, 2.0: 0.0})},
-             drawings={"hand": keys({1.0: "fist", 2.0: "default"})})
-```
-
-This short example draws only those three parts. The complete example includes
-a body, legs, shoes, hair, eyes and a morphing mouth. `with_drawing` hides the
-native rendered parts while preserving the model's rig, poses, feet and
-interaction proxies. Drawing changes do not modify joint targets or action
-decisions. Choose proxies that fit the intended character dimensions; changing
-a silhouette does not automatically resize its collision volumes.
-
-To define a separate rig without native geometry, use
-`Model(name, joints=[...], drawing=appearance)`; `Joint(offset=(x, y))` supplies
-zero Z. Optional `feet=[("l", "heel", "toe", length), ...]` provides foot-plant
-metadata. Such a model has no body/arm collision volumes unless supplied through
-its native parts; for humanoid interactions the stock rig/proxy route is the
-current convenient starting point. `model.parts` lists native parts;
-`model.drawing_parts` lists the visible vector parts.
-
-`Path()` is immutable: `move_to(x,y)`, `line_to(x,y)`,
-`cubic_to(cx1,cy1,cx2,cy2,x,y)` and `close()` return new paths. Helpers include
-`Path.ellipse(rx, ry, center=(x,y))` and `Path.polygon(points)`. The current API
-supports one contour per path. Concave and self-intersecting fills use a nonzero
-winding rule through [Lyon tessellation](https://docs.rs/lyon_tessellation/1.0.23/lyon_tessellation/struct.FillTessellator.html).
-The GPU receives transient fill triangles; authors do not construct a 3D mesh.
-
-A `Contour(name, joint, path, ...)` uses local X right and Y up in the image,
-with dimensions in metres at actor scale 1. Optional `orient=(joint_a,joint_b)`
-aligns its up direction to their projected axis. With `end=joint_b`, Y instead
-measures a fraction of the projected joint-to-end span; X retains its metre
-width. This lets a shirt follow the torso while keeping its drawn silhouette.
-A `Ribbon` takes joint names and one **half-width** in metres per joint. Its
-projected tapered segments and round joints are united before outlining, so
-segment triangulation does not add internal lines.
-
-`fill` accepts `"paper"`, `"ink"`, `"#RRGGBB"` or `None`; a contour with no fill
-can be an open stroked path. `line=0.6` multiplies the scene's line width;
-`line=0` disables its outline. `depth=0.0` is a render-only offset towards the
-camera in metres at actor scale 1; it changes occlusion without moving projected
-anchors. `Drawing(over=[(part, below), ...])` uses the existing renderer's local
-overlap rules with a 5 cm bias at scale 1. These are bounded depth preferences,
-not an unrestricted painter-order override or a general layer graph.
-
-`morphs={channel: target_path}` adds weighted control-point deltas to the base
-path. `Actor(forms={channel: number_or_keys})` supplies finite weights in [0,1].
-Commands must correspond between base and target. Multiple channels add their
-deltas; authors remain responsible for the resulting design. Replacement paths
-in `variants` may have different topology on a contour without morphs. On a
-morphed contour, every replacement must retain compatible commands.
-
-`Actor(drawings={part: keys({time: state})})` switches discretely at each key,
-regardless of its easing. Before the first key the default path remains active;
-`"default"` restores it. Shape controls and replacements use world time sampled
-at the character's held drawing time, so twos and isolated/reverse frame
-sampling stay repeatable. Unknown anchors, controls/states, invalid widths,
-nonfinite data and incompatible morphs are rejected during authoring.
-
-Contours can now supply `views={-180: back, -90: right_profile, 90: left_profile}`.
-The base path supplies angle 0 unless explicitly overridden. Keys are signed
-integer degrees in [-180,180); the signed view angle comes from the camera
-relative to the part's joint orientation. `view_joint="chest"` can give a body
-contour its own orientation source. Head contours and facial features normally
-use the head joint, so independently authored head turns work. Corresponding
-path commands interpolate cyclically through the rear seam. Explicit replacement
-states override the view path, and morph deltas are added afterward.
-
-Closed view keys must preserve winding as well as command topology. Mirroring
-coordinates alone reverses the contour: reindex the landmarks in the original
-orientation before interpolation. The importer rejects reversed winding instead
-of allowing a head/hair silhouette to collapse between views. Open strokes also
-need consistent endpoint correspondence; the example keeps the mouth's left and
-right endpoints in the same order in every view.
-
-A child contour can set `frame="head"`. It inherits that contour's projected
-origin, span/up axes and view-angle source, and is clipped to its actual filled
-silhouette by default. Hair, eyes and mouth can therefore share one head frame
-while retaining their own authored view paths and depth offsets. Frames currently
-support one direct contour parent. `clip="part"` can also explicitly clip a
-contour to another filled part.
-
-Facial contours can use `at=(x,y), forward=distance` in a point-anchored
-shared frame. The XY landmark and forward offset (metres at actor scale 1) are
-transformed by the head's orientation/deformation and projected by the camera.
-The vector glyph is then drawn around that projected point, without rotating a
-flat glyph plane edge-on. This separates feature position from feature shape.
-The example uses one head coordinate system for eye, mouth and nose landmarks.
-
-`clip_to_frame=False` lets an attached feature extend past the parent silhouette.
-The nose example uses this with `root="head"`: same-color contour roots join
-their visible outlines to the head near the feature's projected bounding box.
-The cranium remains round in three-quarter views; a separately projected nose
-patch reaches its outline only near profile. An interior nose mark supplies the
-front drawing. Facial forward offsets are explicit artistic support data, not
-an inferred face surface or an authored 3D mesh. Contour roots retain the same
-opaque-fill requirement as ribbon roots.
-
-`covered_by=["body"]` removes a subject's fill and outline wherever the named
-part covers it in the image, independently of spatial depth. It is available on
-contours and ribbons. The example uses it for the neck and top of the trousers,
-and keeps cuffs behind hands. Filled triangles are intersected/subtracted in
-screen space while retaining subject depth; curves are clipped against the same
-masks. Mask inputs are the original unmasked fills of the named parts; this is
-an explicit drawing operation, not recursive mask composition or a collision
-constraint. Garment masking does not move the rig or resize its collision proxy.
-
-Facial contours can set `visible=(-110,110)`. They disappear outside that signed
-range and shrink about their local centre over the final 10 degrees near each
-edge. This supports hiding the far eye in profile and the entire face from
-behind. It is an authored visibility rule, not automatic feature reconstruction.
-
-A same-color ribbon can declare `root="body"`. Internal outline samples of the
-ribbon and named parent are removed where they enter the other's actual fill
-within 2.8 starting half-widths of the projected root. Fill triangles and motion
-anchors are preserved. The restriction to identical opaque fills prevents
-silently removing a skin/clothing material boundary. This creates a continuous
-sleeve/body outline without hiding all subsequent arm crossings.
-
-`Ribbon(..., foreshorten=1.0)` optionally straightens the intermediate projected
-chain when its projected length is small relative to spatial chain length.
-The correction blends from zero at ratio 0.55 to full at 0.30, retaining the
-first and last projected anchors. Default is 0.0. It changes only drawn
-intermediate controls; it does not move IK joints or grip endpoints.
-
-A point-anchored `Contour(..., grip=True)` draws an explicitly authored closed
-hand or finger detail while its joint actually holds a prop. Local origin stays
-at the final hand joint; local +Y points towards the projected centre of that
-prop, and both coordinates remain in metres. It appears only for `Held` motion
-(including a held item being lowered above a support), so failed acquisition,
-approach and completed release do not leave floating fingers. It requires no
-`end`, `orient` or shared `frame`. The renderer places this contour above only
-the item held by that joint; the ordinary palm and sleeve retain their existing
-behind-item ordering. This changes drawings, not hand poses, contact targets,
-grip offsets or prop trajectories. A nearly end-on grip uses screen up when
-the projected hand-to-centre direction is degenerate. Finger shape, reach and
-proportions remain authored; this is not finger IK or automatic handle grasping.
-
-The vector example uses angular shoe outlines with a raised upper and an inset
-sole instead of foot-to-toe ribbon capsules. Both projected support anchors
-remain inside the shoe throughout its turn. Masked side panels on the trousers
-change with the view; these are authored vector fills, not mesh lighting.
-
-View drawings must be supplied by the author. The engine does not automatically
-choose expressions from actions, import arbitrary SVG documents or raster cutouts,
-or supply a general graphic-constraint solver. Expressions and hand shapes
-are authored explicitly; `grip=True` gates visibility on actual ownership.
-Legacy `face` / `blink` settings affect the
-native face; vector facial features use drawing controls. Parts whose required
-anchors are behind the camera are omitted. Mesh-only prop visuals remain a
-separate feature; vector prop appearances are not implemented. Vector sketches
-use the existing depth-tested line exporter and currently omit the legacy
-sketch grid/shadow blobs, while raster output retains ground and shadows.
+The root needs a `viewBox`. `data-mavian-scale` is metres per SVG unit (default
+`0.001`) and `data-mavian-origin="x y"` the world origin. Fills are opaque flat
+colours (`data-fill="paper"`/`"ink"` follows the theme); stroke width becomes the
+line weight relative to `data-mavian-line-width` (default `0.014` m). Compound
+paths, gradients, CSS, masks and filters are rejected with the file name.
+`Projection.to_svg(path)` writes a page back. See `assets/projection_*.svg`,
+`shots/projections.py` and the code-drawn `shots/vector.py`.
 
 ## Create and import complex models
 
@@ -749,6 +505,9 @@ CPU and GPU output can differ slightly at rasterization boundaries.
   rigid-body simulation or continuous collision detection for arbitrary geometry.
 - A difficult prop-action interval must have a connected route in the sampled
   configuration graph; compilation reports an error if it cannot find one.
+- Vector characters show only what was drawn: views are blended, never
+  invented from a single drawing. Two layers meeting at one joint at equal depth
+  need an explicit `over` rule or one shared layer.
 - Some strike poses and contact transitions still need visual refinement.
   The API and renderer are experimental, with Linux as the current development
   platform.

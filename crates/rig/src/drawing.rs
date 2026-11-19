@@ -1,6 +1,12 @@
-//! Two-dimensional authoring data. Projection never changes the motion rig.
-use crate::{ModelError, Rig};
-use mavian_core::{Fingerprint, StableHasher};
+//! Drawn appearance of a character. The drawing is the master: the rig only
+//! supplies view angles and anchor points, and a drawing never moves the rig.
+//!
+//! A contour part is drawn in one or more views (keys) on a yaw x pitch grid.
+//! Between keys its outline is blended (see `shape`); outside the drawn views it
+//! may be absent. A part is bound to one joint (it follows that joint) or to a
+//! chain of joints (it bends with the chain, like one drawn limb).
+use crate::{ModelError, Rig, shape};
+use mavian_core::{Fingerprint, StableHasher, m};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -14,34 +20,60 @@ pub enum PathCommand {
     Cubic(Point2, Point2, Point2),
     Close,
 }
+/// One outline with optional named marks that tell which places correspond
+/// between views of the same part.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VectorPath {
     commands: Vec<PathCommand>,
+    marks: Vec<(String, Point2)>,
 }
 fn mix(a: Point2, b: Point2, u: f64) -> Point2 {
     (a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u)
 }
+fn finite(p: Point2) -> bool {
+    p.0.is_finite() && p.1.is_finite() && p.0.abs() <= 100.0 && p.1.abs() <= 100.0
+}
 impl VectorPath {
     pub fn new(commands: Vec<PathCommand>) -> Result<Self, ModelError> {
-        let p = Self { commands };
+        Self::with_marks(commands, Vec::new())
+    }
+    pub fn with_marks(commands: Vec<PathCommand>, marks: Vec<(String, Point2)>) -> Result<Self, ModelError> {
+        let p = Self { commands, marks };
         p.validate()?;
         Ok(p)
     }
     pub fn commands(&self) -> &[PathCommand] {
         &self.commands
     }
+    pub fn marks(&self) -> &[(String, Point2)] {
+        &self.marks
+    }
     pub fn closed(&self) -> bool {
         matches!(self.commands.last(), Some(PathCommand::Close))
     }
+    /// The same outline with every point (and mark) mapped by `f`.
+    pub fn map(&self, f: impl Fn(Point2) -> Point2) -> Self {
+        let commands = self
+            .commands
+            .iter()
+            .map(|c| match c {
+                PathCommand::Move(p) => PathCommand::Move(f(*p)),
+                PathCommand::Line(p) => PathCommand::Line(f(*p)),
+                PathCommand::Cubic(a, b, c) => PathCommand::Cubic(f(*a), f(*b), f(*c)),
+                PathCommand::Close => PathCommand::Close,
+            })
+            .collect();
+        Self { commands, marks: self.marks.iter().map(|(n, p)| (n.clone(), f(*p))).collect() }
+    }
     pub fn validate(&self) -> Result<(), ModelError> {
-        if self.commands.len() < 2 || self.commands.len() > 512 || !matches!(self.commands[0], PathCommand::Move(_)) {
-            return Err(ModelError("a vector path needs one initial move and 1..511 following commands".into()));
+        if self.commands.len() < 2 || self.commands.len() > 4096 || !matches!(self.commands[0], PathCommand::Move(_)) {
+            return Err(ModelError("a vector path needs one initial move and 1..4095 following commands".into()));
         }
         for (i, c) in self.commands.iter().enumerate() {
             let points = match c {
                 PathCommand::Move(p) => {
                     if i != 0 {
-                        return Err(ModelError("a vector path currently supports one contour".into()));
+                        return Err(ModelError("a vector path holds one outline; split subpaths into named parts".into()));
                     }
                     vec![*p]
                 }
@@ -54,55 +86,32 @@ impl VectorPath {
                     Vec::new()
                 }
             };
-            if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite() || p.0.abs() > 100.0 || p.1.abs() > 100.0) {
+            if points.iter().any(|p| !finite(*p)) {
                 return Err(ModelError("vector coordinates must be finite and within +/-100 local units".into()));
             }
         }
         if self.closed() && self.flatten(0.001).len() < 3 {
             return Err(ModelError("a closed vector path needs at least three distinct points".into()));
         }
-        Ok(())
-    }
-    pub fn compatible(&self, other: &Self) -> bool {
-        self.commands.len() == other.commands.len()
-            && self.commands.iter().zip(&other.commands).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b))
-    }
-    /// Add the target's control-point delta, retaining command topology.
-    pub fn add_delta(&mut self, base: &Self, target: &Self, weight: f64) {
-        let add = |p: &mut Point2, b: Point2, t: Point2| {
-            p.0 += (t.0 - b.0) * weight;
-            p.1 += (t.1 - b.1) * weight;
-        };
-        for ((p, b), t) in self.commands.iter_mut().zip(&base.commands).zip(&target.commands) {
-            match (p, b, t) {
-                (PathCommand::Move(p), PathCommand::Move(b), PathCommand::Move(t))
-                | (PathCommand::Line(p), PathCommand::Line(b), PathCommand::Line(t)) => add(p, *b, *t),
-                (PathCommand::Cubic(p, q, r), PathCommand::Cubic(a, b, c), PathCommand::Cubic(x, y, z)) => {
-                    add(p, *a, *x);
-                    add(q, *b, *y);
-                    add(r, *c, *z);
-                }
-                _ => {}
+        let mut names = BTreeSet::new();
+        for (name, p) in &self.marks {
+            if name.is_empty() || !names.insert(name) || !finite(*p) {
+                return Err(ModelError("path marks need unique nonempty names and finite positions".into()));
             }
         }
+        Ok(())
     }
     /// Adaptive cubic subdivision; tolerance is measured in local drawing units.
     pub fn flatten(&self, tolerance: f64) -> Vec<Point2> {
         fn curve(a: Point2, b: Point2, c: Point2, d: Point2, tol: f64, depth: u32, out: &mut Vec<Point2>) {
             let line = (d.0 - a.0, d.1 - a.1);
-            let length = mavian_core::m::hypot(line.0, line.1);
+            let length = m::hypot(line.0, line.1);
             let distance = |p: Point2| {
-                if length < 1e-12 {
-                    mavian_core::m::hypot(p.0 - a.0, p.1 - a.1)
-                } else {
-                    ((p.0 - a.0) * line.1 - (p.1 - a.1) * line.0).abs() / length
-                }
+                if length < 1e-12 { m::hypot(p.0 - a.0, p.1 - a.1) } else { ((p.0 - a.0) * line.1 - (p.1 - a.1) * line.0).abs() / length }
             };
             // Collinear controls can overshoot the endpoints: also bound the
             // control polygon's excess length before replacing it by a chord.
-            let polygon = mavian_core::m::hypot(b.0 - a.0, b.1 - a.1)
-                + mavian_core::m::hypot(c.0 - b.0, c.1 - b.1)
-                + mavian_core::m::hypot(d.0 - c.0, d.1 - c.1);
+            let polygon = m::hypot(b.0 - a.0, b.1 - a.1) + m::hypot(c.0 - b.0, c.1 - b.1) + m::hypot(d.0 - c.0, d.1 - c.1);
             if depth >= 12 || (distance(b).max(distance(c)) <= tol && polygon - length <= tol * 2.0) {
                 out.push(d);
                 return;
@@ -132,7 +141,7 @@ impl VectorPath {
             }
         }
         out.dedup_by(|a, b| (a.0 - b.0).abs() + (a.1 - b.1).abs() < 1e-10);
-        if self.closed() && out.len() > 1 && out.first() == out.last() {
+        if self.closed() && out.len() > 1 && (out[0].0 - out.last().unwrap().0).abs() + (out[0].1 - out.last().unwrap().1).abs() < 1e-10 {
             out.pop();
         }
         out
@@ -144,86 +153,65 @@ pub enum Paint {
     Ink,
     Color([f32; 4]),
 }
+
+/// One drawn view of a contour part.
 #[derive(Clone, Debug, PartialEq)]
-pub struct DrawView {
-    pub joint: usize,
-    pub paths: BTreeMap<i32, VectorPath>,
-    pub visible: Option<(f64, f64)>,
-    /// Complete projection keys, including views where this part is absent.
-    pub presence: BTreeMap<i32, f64>,
-    pub over: BTreeMap<i32, Vec<String>>,
+pub struct Key {
+    /// Degrees. Yaw 0 shows the view joint's front, 90 its right side.
+    pub yaw: f64,
+    /// Degrees. Positive: seen from above.
+    pub pitch: f64,
+    /// `None`: the part is absent from this view.
+    pub path: Option<VectorPath>,
+    /// Rest positions of the bound joints in this view, the first at the origin.
+    /// `None`: taken from the rig's rest pose projected into this view.
+    pub bones: Option<Vec<Point2>>,
+    /// Draw order within the part's layer in this view (higher covers lower).
+    pub order: f64,
+    /// Parts this part covers in this view whatever their depth.
+    pub over: Vec<String>,
 }
-impl DrawView {
-    pub fn visibility(&self, angle: f64) -> f64 {
-        let range = self.visible.map_or(1.0, |(a, b)| ((angle - a) / 10.0).clamp(0.0, 1.0).min(((b - angle) / 10.0).clamp(0.0, 1.0)));
-        let mut keys: Vec<_> = self.presence.iter().map(|(a, w)| (*a as f64, *w)).collect();
-        if keys.is_empty() {
-            return range;
-        }
-        keys.insert(0, (keys.last().unwrap().0 - 360.0, keys.last().unwrap().1));
-        keys.push((keys[1].0 + 360.0, keys[1].1));
-        range
-            * keys
-                .windows(2)
-                .find_map(|w| {
-                    (angle >= w[0].0 && angle <= w[1].0).then(|| {
-                        let u = (angle - w[0].0) / (w[1].0 - w[0].0);
-                        w[0].1 + (w[1].1 - w[0].1) * u
-                    })
-                })
-                .unwrap_or(0.0)
-    }
-    pub fn over_at(&self, angle: f64) -> &[String] {
-        let distance = |a: i32| ((angle - a as f64 + 180.0).rem_euclid(360.0) - 180.0).abs();
-        self.over.iter().min_by(|(a, _), (b, _)| distance(**a).total_cmp(&distance(**b))).map_or(&[], |(_, v)| v)
+impl Key {
+    pub fn new(yaw: f64, pitch: f64, path: Option<VectorPath>) -> Self {
+        Self { yaw, pitch, path, bones: None, order: 0.0, over: Vec::new() }
     }
 }
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawStyle {
-    pub view: Option<DrawView>,
-    pub frame: Option<String>,
-    /// Project an XY facial landmark with a forward offset in the parent frame.
-    pub landmark: Option<[f64; 3]>,
-    /// Contact-facing contour shown only while its joint holds a prop.
-    pub grip: bool,
-    pub clip: Option<String>,
-    pub covered_by: Vec<String>,
-    /// Seamless attachment near a ribbon root or within a contour's bounds.
-    pub root: Option<String>,
-    pub foreshorten: f64,
     pub fill: Option<Paint>,
     /// Fraction of the scene line width; zero disables the outline.
     pub line: f64,
     /// Render-only depth offset towards the camera, metres at actor scale 1.
     pub depth: f64,
+    /// Parts of one layer cover each other by draw order, whatever their depth.
+    /// Default: the first bound joint's name.
+    pub layer: Option<String>,
+    /// Show the part only inside another part's fill.
+    pub clip: Option<String>,
+    /// Seamless attachment to another part with the same fill.
+    pub root: Option<String>,
+    /// Contact-facing contour shown only while its joint holds a prop.
+    pub grip: bool,
+    /// Ribbons only: straighten a strongly foreshortened chain.
+    pub foreshorten: f64,
 }
 impl Default for DrawStyle {
     fn default() -> Self {
-        Self {
-            fill: Some(Paint::Paper),
-            line: 0.6,
-            depth: 0.0,
-            view: None,
-            frame: None,
-            landmark: None,
-            grip: false,
-            clip: None,
-            covered_by: Vec::new(),
-            root: None,
-            foreshorten: 0.0,
-        }
+        Self { fill: Some(Paint::Paper), line: 0.6, depth: 0.0, layer: None, clip: None, root: None, grip: false, foreshorten: 0.0 }
     }
 }
 #[derive(Clone, Debug)]
 pub enum DrawKind {
     Contour {
-        joint: usize,
-        /// With an end anchor, local Y is a fraction of its projected span;
-        /// local X remains a width in metres. Otherwise both axes use metres.
-        end: Option<usize>,
-        orient: Option<[usize; 2]>,
-        path: VectorPath,
+        /// One joint (the part follows it) or a chain (the part bends with it).
+        bind: Vec<usize>,
+        /// The joint whose orientation to the camera selects the view.
+        view: usize,
+        keys: Vec<Key>,
+        /// Shape channels: targets drawn against the base key, added by weight.
         morphs: BTreeMap<String, VectorPath>,
+        /// Replacement drawings selected on a track; not blended between views.
         variants: BTreeMap<String, VectorPath>,
     },
     /// Joint-following 2D ribbons, with one half-width in metres per joint.
@@ -236,56 +224,55 @@ pub struct DrawPart {
     pub style: DrawStyle,
 }
 impl DrawPart {
+    /// Does the part end at (or hang on) joint `j`?
     pub fn touches(&self, j: usize) -> bool {
         match &self.kind {
-            DrawKind::Contour { joint, end, .. } => *joint == j || *end == Some(j),
+            DrawKind::Contour { bind, .. } => bind.last() == Some(&j),
             DrawKind::Ribbon { joints, .. } => joints.last() == Some(&j),
         }
     }
-    pub fn view_path(&self, forms: &BTreeMap<String, f64>, variant: Option<&str>, angle: f64) -> Option<VectorPath> {
-        let DrawKind::Contour { path, morphs, variants, .. } = &self.kind else { return None };
-        let mut result = path.clone();
-        if let Some(view) = &self.style.view
-            && !view.paths.is_empty()
-        {
-            let mut paths = view.paths.clone();
-            paths.entry(0).or_insert_with(|| path.clone());
-            let mut keys: Vec<_> = paths.iter().map(|(a, p)| (*a as f64, p)).collect();
-            keys.insert(0, (keys.last().unwrap().0 - 360.0, keys.last().unwrap().1));
-            keys.push((keys[1].0 + 360.0, keys[1].1));
-            for w in keys.windows(2) {
-                if angle >= w[0].0 && angle <= w[1].0 {
-                    result = w[0].1.clone();
-                    result.add_delta(w[0].1, w[1].1, (angle - w[0].0) / (w[1].0 - w[0].0));
-                    break;
-                }
-            }
+    pub fn first_joint(&self) -> usize {
+        match &self.kind {
+            DrawKind::Contour { bind, .. } => bind[0],
+            DrawKind::Ribbon { joints, .. } => joints[0],
         }
-        if let Some(p) = variant.and_then(|n| variants.get(n)) {
-            result = p.clone();
-        }
-        for (n, t) in morphs {
-            if let Some(w) = forms.get(n) {
-                result.add_delta(path, t, *w);
-            }
-        }
-        Some(result)
-    }
-    pub fn path(&self, forms: &BTreeMap<String, f64>, variant: Option<&str>) -> Option<VectorPath> {
-        let DrawKind::Contour { path, morphs, variants, .. } = &self.kind else { return None };
-        let mut result = variant.and_then(|s| variants.get(s)).unwrap_or(path).clone();
-        for (name, target) in morphs {
-            if let Some(w) = forms.get(name) {
-                result.add_delta(path, target, *w);
-            }
-        }
-        Some(result)
     }
 }
+
+#[derive(Clone, Debug)]
+struct PreparedKey {
+    yaw: f64,
+    pitch: f64,
+    samples: Option<Vec<Point2>>,
+    bones: Vec<Point2>,
+    order: f64,
+    over: Vec<String>,
+}
+#[derive(Clone, Debug)]
+struct Prepared {
+    closed: bool,
+    keys: Vec<PreparedKey>,
+    /// per-sample offsets of each shape channel
+    morphs: BTreeMap<String, Vec<Point2>>,
+    variants: BTreeMap<String, (Vec<Point2>, bool)>,
+}
+
+/// A part's outline for one frame, in its first bound joint's view coordinates.
+#[derive(Clone, Debug)]
+pub struct Shape<'a> {
+    pub points: Vec<Point2>,
+    pub closed: bool,
+    /// Rest positions of the bound joints in the same coordinates.
+    pub bones: Vec<Point2>,
+    pub order: f64,
+    pub over: &'a [String],
+}
+
 #[derive(Clone)]
 pub struct Drawing {
     parts: Vec<DrawPart>,
     over: Vec<(String, String)>,
+    prepared: Vec<Option<Prepared>>,
     fingerprint: Fingerprint,
 }
 impl std::fmt::Debug for Drawing {
@@ -293,12 +280,61 @@ impl std::fmt::Debug for Drawing {
         write!(f, "Drawing(parts={}, digest={})", self.parts.len(), self.fingerprint)
     }
 }
+
+/// The orthographic view basis for a yaw and pitch, in the view joint's frame.
+pub fn view_basis(yaw: f64, pitch: f64) -> ([f64; 3], [f64; 3]) {
+    let (sa, ca) = m::sin_cos(yaw.to_radians());
+    let (sp, cp) = m::sin_cos(pitch.to_radians());
+    ([ca, 0.0, -sa], [-sa * sp, cp, -ca * sp])
+}
+
+/// Linear weights of grid keys at (yaw, pitch): rows of equal pitch, yaw cyclic
+/// within a row.
+fn grid_weights(keys: &[(f64, f64)], yaw: f64, pitch: f64) -> Vec<(usize, f64)> {
+    let mut rows: Vec<f64> = keys.iter().map(|k| k.1).collect();
+    rows.sort_by(f64::total_cmp);
+    rows.dedup();
+    let pitch = pitch.clamp(rows[0], *rows.last().unwrap());
+    let upper = rows.partition_point(|r| *r < pitch).min(rows.len() - 1);
+    let row_weights: Vec<(f64, f64)> = if rows[upper] == pitch || upper == 0 {
+        vec![(rows[upper], 1.0)]
+    } else {
+        let (a, b) = (rows[upper - 1], rows[upper]);
+        let t = (pitch - a) / (b - a);
+        vec![(a, 1.0 - t), (b, t)]
+    };
+    let yaw = (yaw + 180.0).rem_euclid(360.0) - 180.0;
+    let mut out = Vec::new();
+    for (row, w) in row_weights {
+        let mut entries: Vec<(f64, usize)> = keys.iter().enumerate().filter(|(_, k)| k.1 == row).map(|(i, k)| (k.0, i)).collect();
+        entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if entries.len() == 1 {
+            out.push((entries[0].1, w));
+            continue;
+        }
+        let n = entries.len();
+        let next = entries.partition_point(|e| e.0 <= yaw);
+        let (a, b) = if next == 0 || next == n {
+            (entries[n - 1], entries[0])
+        } else {
+            (entries[next - 1], entries[next])
+        };
+        let span = (b.0 - a.0).rem_euclid(360.0);
+        let t = if span > 0.0 { (yaw - a.0).rem_euclid(360.0) / span } else { 0.0 };
+        out.push((a.1, w * (1.0 - t)));
+        out.push((b.1, w * t));
+    }
+    out.retain(|(_, w)| *w > 0.0);
+    out
+}
+
 impl Drawing {
     pub fn new(parts: Vec<DrawPart>, over: Vec<(String, String)>, rig: &Rig) -> Result<Arc<Self>, ModelError> {
         let mut h = StableHasher::new();
         h.add(&format!("{parts:?}{over:?}"));
-        let drawing = Self { parts, over, fingerprint: h.finish() };
+        let mut drawing = Self { parts, over, prepared: Vec::new(), fingerprint: h.finish() };
         drawing.validate(rig)?;
+        drawing.prepared = drawing.parts.iter().map(|p| prepare(p, rig)).collect::<Result<_, _>>()?;
         Ok(Arc::new(drawing))
     }
     pub fn parts(&self) -> &[DrawPart] {
@@ -310,6 +346,10 @@ impl Drawing {
     pub fn part(&self, name: &str) -> Option<usize> {
         self.parts.iter().position(|p| p.name == name)
     }
+    pub fn layer<'a>(&'a self, part: usize, rig: &'a Rig) -> &'a str {
+        let p = &self.parts[part];
+        p.style.layer.as_deref().unwrap_or_else(|| rig.joints()[p.first_joint()].name.as_str())
+    }
     pub fn channels(&self) -> BTreeSet<&str> {
         self.parts
             .iter()
@@ -319,102 +359,129 @@ impl Drawing {
             })
             .collect()
     }
+    /// The part's outline seen at (yaw, pitch) degrees, or `None` where it is
+    /// absent. Ribbons have no outline here.
+    pub fn shape(&self, part: usize, yaw: f64, pitch: f64, forms: &BTreeMap<String, f64>, variant: Option<&str>) -> Option<Shape<'_>> {
+        let prepared = self.prepared[part].as_ref()?;
+        let grid: Vec<_> = prepared.keys.iter().map(|k| (k.yaw, k.pitch)).collect();
+        let weights = grid_weights(&grid, yaw, pitch);
+        let present: Vec<_> = weights.iter().filter(|(i, w)| *w > 0.0 && prepared.keys[*i].samples.is_some()).copied().collect();
+        let total: f64 = present.iter().map(|(_, w)| w).sum();
+        let all: f64 = weights.iter().map(|(_, w)| w).sum();
+        if present.is_empty() || total < 0.5 * all - 1e-9 {
+            return None;
+        }
+        let nearest = present.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).unwrap().0;
+        let key = &prepared.keys[nearest];
+        let bones: Vec<Point2> = (0..key.bones.len())
+            .map(|b| {
+                present.iter().fold((0.0, 0.0), |acc, (i, w)| {
+                    let p = prepared.keys[*i].bones[b];
+                    (acc.0 + p.0 * w / total, acc.1 + p.1 * w / total)
+                })
+            })
+            .collect();
+        if let Some((points, closed)) = variant.and_then(|v| prepared.variants.get(v)) {
+            return Some(Shape { points: points.clone(), closed: *closed, bones, order: key.order, over: &key.over });
+        }
+        let views: Vec<(&[Point2], f64)> = present.iter().map(|(i, w)| (prepared.keys[*i].samples.as_deref().unwrap(), w / total)).collect();
+        let mut points = shape::blend(&views, prepared.closed);
+        for (name, delta) in &prepared.morphs {
+            if let Some(w) = forms.get(name) {
+                for (p, d) in points.iter_mut().zip(delta) {
+                    p.0 += d.0 * w;
+                    p.1 += d.1 * w;
+                }
+            }
+        }
+        Some(Shape { points, closed: prepared.closed, bones, order: key.order, over: &key.over })
+    }
     pub fn validate(&self, rig: &Rig) -> Result<(), ModelError> {
         let mut names = BTreeSet::new();
         if self.parts.is_empty() || self.parts.len() > 4096 {
             return Err(ModelError("a drawing needs 1..4096 parts".into()));
         }
         for p in &self.parts {
+            let what = &p.name;
             if p.name.is_empty() || !names.insert(&p.name) {
                 return Err(ModelError("drawing part names must be nonempty and unique".into()));
             }
             if !p.style.foreshorten.is_finite() || !(0.0..=1.0).contains(&p.style.foreshorten) {
-                return Err(ModelError("foreshorten must be in [0,1]".into()));
+                return Err(ModelError(format!("{what}: foreshorten must be in [0,1]")));
             }
             if !p.style.line.is_finite() || p.style.line < 0.0 || p.style.line > 10.0 || !p.style.depth.is_finite() || p.style.depth.abs() > 1.0 {
-                return Err(ModelError("drawing line must be in [0,10] and depth in [-1,1] metres".into()));
+                return Err(ModelError(format!("{what}: line must be in [0,10] and depth in [-1,1] metres")));
             }
             if let Some(Paint::Color(c)) = &p.style.fill
                 && (c[3] != 1.0 || c.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)))
             {
-                return Err(ModelError("drawing fill must be an opaque finite color".into()));
+                return Err(ModelError(format!("{what}: fill must be an opaque finite color")));
             }
-            for name in p.style.frame.iter().chain(p.style.clip.iter()).chain(p.style.covered_by.iter()) {
-                let i = self.part(name).ok_or_else(|| ModelError("unknown drawing mask/frame".into()))?;
+            if p.style.layer.as_ref().is_some_and(String::is_empty) {
+                return Err(ModelError(format!("{what}: layer names must be nonempty")));
+            }
+            if let Some(name) = &p.style.clip {
+                let i = self.part(name).ok_or_else(|| ModelError(format!("{what}: unknown clip part '{name}'")))?;
                 if name == &p.name || self.parts[i].style.fill.is_none() {
-                    return Err(ModelError("drawing masks/frames require a distinct filled part".into()));
-                }
-            }
-            if let Some(point) = p.style.landmark {
-                if p.style.frame.is_none() || point.iter().any(|v| !v.is_finite() || v.abs() > 10.0) {
-                    return Err(ModelError("landmarks require a contour frame and finite coordinates within +/-10 metres".into()));
-                }
-                let parent = &self.parts[self.part(p.style.frame.as_ref().unwrap()).unwrap()];
-                if !matches!(parent.kind, DrawKind::Contour { end: None, .. }) {
-                    return Err(ModelError("landmarks require a point-anchored contour frame".into()));
-                }
-            }
-            if p.style.grip && (!matches!(p.kind, DrawKind::Contour { end: None, orient: None, .. }) || p.style.frame.is_some()) {
-                return Err(ModelError("grip drawings require an independent point-anchored contour without orient".into()));
-            }
-            if let Some(name) = &p.style.frame {
-                let parent = &self.parts[self.part(name).unwrap()];
-                if !matches!(parent.kind, DrawKind::Contour { .. }) || !matches!(p.kind, DrawKind::Contour { .. }) || parent.style.frame.is_some() {
-                    return Err(ModelError("shared contour frames require a direct contour parent".into()));
-                }
-            }
-            if let Some(view) = &p.style.view {
-                if view.joint >= rig.len()
-                    || view.paths.keys().any(|a| *a < -180 || *a >= 180)
-                    || view.presence.iter().any(|(a, w)| *a < -180 || *a >= 180 || !w.is_finite() || !(0.0..=1.0).contains(w))
-                    || view.over.iter().any(|(a, names)| *a < -180 || *a >= 180 || names.iter().any(|n| n == &p.name || self.part(n).is_none()))
-                    || view.visible.is_some_and(|(a, b)| !a.is_finite() || !b.is_finite() || a >= b || a < -180.0 || b > 180.0)
-                {
-                    return Err(ModelError("invalid vector view anchors or angle range".into()));
-                }
-                let DrawKind::Contour { path, .. } = &p.kind else {
-                    return Err(ModelError("view paths require a contour".into()));
-                };
-                for target in view.paths.values() {
-                    target.validate()?;
-                    let area = |p: &VectorPath| {
-                        let points = p.flatten(0.001);
-                        points.iter().zip(points.iter().cycle().skip(1)).take(points.len()).map(|(a, b)| a.0 * b.1 - a.1 * b.0).sum::<f64>()
-                    };
-                    if path.closed() && area(path) * area(target) <= 0.0 {
-                        return Err(ModelError("closed angular views must preserve winding and landmark correspondence".into()));
-                    }
-                    if !path.compatible(target) {
-                        return Err(ModelError("view paths require corresponding commands".into()));
-                    }
+                    return Err(ModelError(format!("{what}: a clip needs another, filled part")));
                 }
             }
             if let Some(root) = &p.style.root {
-                let parent = self.part(root).ok_or_else(|| ModelError("unknown drawing root".into()))?;
+                let parent = self.part(root).ok_or_else(|| ModelError(format!("{what}: unknown root part '{root}'")))?;
                 if root == &p.name || p.style.fill.is_none() || p.style.fill != self.parts[parent].style.fill {
-                    return Err(ModelError("seamless roots require distinct parts with the same opaque fill".into()));
+                    return Err(ModelError(format!("{what}: a seamless root needs another part with the same opaque fill")));
                 }
             }
             match &p.kind {
-                DrawKind::Contour { joint, end, orient, path, morphs, variants } => {
-                    if std::iter::once(*joint).chain(end.iter().copied()).chain(orient.iter().flatten().copied()).any(|j| j >= rig.len()) {
-                        return Err(ModelError("drawing anchor is outside the rig".into()));
+                DrawKind::Contour { bind, view, keys, morphs, variants } => {
+                    if bind.is_empty() || bind.len() > 64 || bind.iter().chain([view]).any(|j| *j >= rig.len()) {
+                        return Err(ModelError(format!("{what}: bind 1..64 joints of the rig")));
                     }
-                    if end == &Some(*joint) {
-                        return Err(ModelError("a contour's span anchors must be distinct".into()));
+                    if bind.windows(2).any(|w| w[0] == w[1]) {
+                        return Err(ModelError(format!("{what}: a bound chain cannot repeat a joint")));
                     }
-                    path.validate()?;
+                    if p.style.grip && bind.len() != 1 {
+                        return Err(ModelError(format!("{what}: a grip drawing binds exactly one joint")));
+                    }
+                    if keys.is_empty() || keys.iter().all(|k| k.path.is_none()) {
+                        return Err(ModelError(format!("{what}: needs at least one drawn view")));
+                    }
+                    let mut grid = BTreeSet::new();
+                    let closed = keys.iter().find_map(|k| k.path.as_ref()).unwrap().closed();
+                    for k in keys {
+                        if !k.yaw.is_finite() || !k.pitch.is_finite() || !(-180.0..=180.0).contains(&k.yaw) || !(-90.0..=90.0).contains(&k.pitch) {
+                            return Err(ModelError(format!("{what}: view keys need yaw in [-180,180] and pitch in [-90,90]")));
+                        }
+                        let yaw = if k.yaw == 180.0 { -180.0 } else { k.yaw };
+                        if !grid.insert((yaw.to_bits(), k.pitch.to_bits())) {
+                            return Err(ModelError(format!("{what}: two keys at yaw {} pitch {}", k.yaw, k.pitch)));
+                        }
+                        if let Some(b) = &k.bones
+                            && (b.len() != bind.len() || b.iter().any(|p| !finite(*p)))
+                        {
+                            return Err(ModelError(format!("{what}: key bones must give one finite point per bound joint")));
+                        }
+                        if !k.order.is_finite() || k.over.iter().any(|n| n == &p.name || self.part(n).is_none()) {
+                            return Err(ModelError(format!("{what}: key order must be finite and over rules must name other known parts")));
+                        }
+                        if let Some(path) = &k.path {
+                            path.validate()?;
+                            if path.closed() != closed {
+                                return Err(ModelError(format!("{what}: all views must be closed outlines or all open lines")));
+                            }
+                        }
+                    }
                     for (name, target) in morphs.iter().chain(variants) {
                         if name.is_empty() || name == "default" {
-                            return Err(ModelError("drawing state/channel names must be nonempty and cannot be 'default'".into()));
+                            return Err(ModelError(format!("{what}: state/channel names must be nonempty and cannot be 'default'")));
                         }
                         target.validate()?;
                     }
-                    if morphs.values().any(|t| !path.compatible(t)) || (!morphs.is_empty() && variants.values().any(|t| !path.compatible(t))) {
-                        return Err(ModelError("morphs and replacements on a morphed contour must have matching path commands".into()));
+                    if morphs.values().any(|t| t.closed() != closed) {
+                        return Err(ModelError(format!("{what}: a morph target must be closed exactly when the part is")));
                     }
-                    if p.style.fill.is_some() && std::iter::once(path).chain(morphs.values()).chain(variants.values()).any(|t| !t.closed()) {
-                        return Err(ModelError("filled vector contours must be closed".into()));
+                    if p.style.fill.is_some() && (!closed || variants.values().any(|t| !t.closed())) {
+                        return Err(ModelError(format!("{what}: filled contours must be closed")));
                     }
                 }
                 DrawKind::Ribbon { joints, widths } => {
@@ -424,7 +491,7 @@ impl Drawing {
                         || joints.iter().any(|j| *j >= rig.len())
                         || widths.iter().any(|w| !w.is_finite() || *w <= 0.0 || *w > 10.0)
                     {
-                        return Err(ModelError("a ribbon needs 2..64 rig joints and positive finite half-widths".into()));
+                        return Err(ModelError(format!("{what}: a ribbon needs 2..64 rig joints and positive finite half-widths")));
                     }
                 }
             }
@@ -435,5 +502,85 @@ impl Drawing {
             }
         }
         Ok(())
+    }
+}
+
+/// Resample every view of a contour part to corresponding samples.
+fn prepare(part: &DrawPart, rig: &Rig) -> Result<Option<Prepared>, ModelError> {
+    let DrawKind::Contour { bind, view, keys, morphs, variants } = &part.kind else { return Ok(None) };
+    let rest = rig.pose().build().map_err(|e| ModelError(e.0))?;
+    let (joints, rots) = rig.fk(&rest, 0.0, 1.0);
+    let rest_bones = |yaw: f64, pitch: f64| -> Vec<Point2> {
+        let (r, u) = view_basis(yaw, pitch);
+        let frame = rots[*view];
+        let axis = |v: [f64; 3]| frame * mavian_core::Vec3 { x: v[0], y: v[1], z: v[2] };
+        let (right, up) = (axis(r), axis(u));
+        bind.iter()
+            .map(|j| {
+                let d = joints[*j] - joints[bind[0]];
+                (d.dot(right), d.dot(up))
+            })
+            .collect()
+    };
+    let drawn: Vec<(usize, &VectorPath)> = keys.iter().enumerate().filter_map(|(i, k)| k.path.as_ref().map(|p| (i, p))).collect();
+    let base_index = drawn.iter().find(|(i, _)| keys[*i].yaw == 0.0 && keys[*i].pitch == 0.0).unwrap_or(&drawn[0]).0;
+    let base_path = keys[base_index].path.as_ref().unwrap();
+    let outline = |p: &VectorPath| shape::Outline::new(p.flatten(0.0005), p.closed());
+    let base = outline(base_path);
+    let mut order: Vec<(f64, String)> = base_path.marks().iter().map(|(n, p)| (base.locate(*p), n.clone())).collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let order: Vec<String> = order.into_iter().map(|(_, n)| n).collect();
+    let section = |label: String, p: &VectorPath| -> Result<shape::Sections, ModelError> {
+        let o = shape::orient(outline(p), &base, p.marks(), &order);
+        shape::sections(&o, p.marks(), &order, &format!("{}: {label}", part.name))
+    };
+    let mut views = Vec::new();
+    for (i, path) in &drawn {
+        views.push(section(format!("view yaw {} pitch {}", keys[*i].yaw, keys[*i].pitch), path)?);
+    }
+    let mut targets = Vec::new();
+    for (name, path) in morphs {
+        targets.push((name.clone(), section(format!("morph '{name}'"), path)?));
+    }
+    let counts = shape::counts(&views.iter().chain(targets.iter().map(|(_, s)| s)).cloned().collect::<Vec<_>>());
+    let mut samples: BTreeMap<usize, Vec<Point2>> = BTreeMap::new();
+    for ((i, _), s) in drawn.iter().zip(&views) {
+        samples.insert(*i, s.sample(&counts));
+    }
+    let base_samples = samples[&base_index].clone();
+    let morphs = targets
+        .iter()
+        .map(|(name, s)| (name.clone(), s.sample(&counts).iter().zip(&base_samples).map(|(t, b)| (t.0 - b.0, t.1 - b.1)).collect()))
+        .collect();
+    let variants = variants.iter().map(|(n, p)| (n.clone(), (p.flatten(0.0005), p.closed()))).collect();
+    let keys = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| PreparedKey {
+            yaw: if k.yaw == 180.0 { -180.0 } else { k.yaw },
+            pitch: k.pitch,
+            samples: samples.remove(&i),
+            bones: k.bones.clone().unwrap_or_else(|| rest_bones(k.yaw, k.pitch)),
+            order: k.order,
+            over: k.over.clone(),
+        })
+        .collect();
+    Ok(Some(Prepared { closed: base_path.closed(), keys, morphs, variants }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grid_weights;
+    #[test]
+    fn grid_weights_wrap_yaw_and_clamp_pitch() {
+        let keys = [(0.0, 0.0), (90.0, 0.0), (-90.0, 0.0), (-180.0, 0.0), (0.0, 45.0)];
+        let w = grid_weights(&keys, 45.0, 0.0);
+        assert_eq!(w, vec![(0, 0.5), (1, 0.5)]);
+        let w = grid_weights(&keys, 170.0, 0.0);
+        assert!(w[0].0 == 1 && (w[0].1 - 1.0 / 9.0).abs() < 1e-12 && w[1].0 == 3 && (w[1].1 - 8.0 / 9.0).abs() < 1e-12);
+        let w = grid_weights(&keys, 0.0, 90.0);
+        assert_eq!(w, vec![(4, 1.0)]);
+        let w = grid_weights(&keys, 0.0, 22.5);
+        assert_eq!(w, vec![(0, 0.5), (4, 0.5)]);
     }
 }

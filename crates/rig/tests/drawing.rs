@@ -1,159 +1,133 @@
-use mavian_rig::{DrawKind, DrawPart, DrawStyle, Drawing, Joint, PathCommand as C, Rig, VectorPath};
+use mavian_rig::{DrawKind, DrawPart, DrawStyle, Drawing, Joint, Key, PathCommand as C, Rig, VectorPath};
 use std::collections::BTreeMap;
 fn rig() -> Rig {
     Rig::new(vec![Joint::root("root"), Joint::new("tip", "root", (0.0, 1.0, 0.0))], &[]).unwrap()
 }
-fn triangle() -> VectorPath {
-    VectorPath::new(vec![C::Move((0.0, 0.0)), C::Line((1.0, 0.0)), C::Line((0.0, 1.0)), C::Close]).unwrap()
+fn square(r: f64) -> VectorPath {
+    VectorPath::new(vec![C::Move((-r, -r)), C::Line((r, -r)), C::Line((r, r)), C::Line((-r, r)), C::Close]).unwrap()
 }
-fn contour() -> DrawPart {
+fn part(keys: Vec<Key>) -> DrawPart {
     DrawPart {
-        name: "body".into(),
-        kind: DrawKind::Contour { joint: 0, end: Some(1), orient: None, path: triangle(), morphs: BTreeMap::new(), variants: BTreeMap::new() },
+        name: "box".into(),
+        kind: DrawKind::Contour { bind: vec![0], view: 0, keys, morphs: BTreeMap::new(), variants: BTreeMap::new() },
         style: DrawStyle::default(),
     }
 }
+fn area(p: &[(f64, f64)]) -> f64 {
+    p.iter().zip(p.iter().cycle().skip(1)).take(p.len()).map(|(a, b)| a.0 * b.1 - a.1 * b.0).sum::<f64>().abs() * 0.5
+}
+fn centroid(p: &[(f64, f64)]) -> (f64, f64) {
+    let n = p.len() as f64;
+    (p.iter().map(|q| q.0).sum::<f64>() / n, p.iter().map(|q| q.1).sum::<f64>() / n)
+}
 #[test]
 fn adaptive_curves_preserve_endpoints_and_collinear_overshoot() {
-    let p = VectorPath::new(vec![C::Move((0.0, 0.0)), C::Cubic((2.0, 0.0), (-1.0, 0.0), (1.0, 0.0))]).unwrap();
+    let p = VectorPath::new(vec![C::Move((0., 0.)), C::Cubic((0.3, 0.), (1.4, 0.), (1., 0.))]).unwrap();
     let points = p.flatten(0.001);
-    assert!(points.len() > 4);
-    assert_eq!(points[0], (0.0, 0.0));
-    assert_eq!(points.last(), Some(&(1.0, 0.0)));
-    let looped = VectorPath::new(vec![C::Move((0.0, 0.0)), C::Cubic((1.0, 1.0), (-1.0, 1.0), (0.0, 0.0)), C::Close]).unwrap();
-    assert!(looped.flatten(0.001).iter().any(|p| p.1 > 0.7));
+    assert_eq!(points.first(), Some(&(0., 0.)));
+    assert_eq!(points.last(), Some(&(1., 0.)));
+    assert!(points.iter().any(|q| q.0 > 1.05), "the overshoot of the control polygon must survive flattening");
 }
 #[test]
-fn morphs_move_control_points_and_discrete_replacements_allow_new_topology() {
-    let mut part = contour();
-    let target = VectorPath::new(vec![C::Move((0.0, 0.0)), C::Line((2.0, 0.0)), C::Line((0.0, 1.0)), C::Close]).unwrap();
-    if let DrawKind::Contour { morphs, .. } = &mut part.kind {
-        morphs.insert("wide".into(), target);
+fn a_view_drawn_with_other_nodes_blends_with_the_front_without_shrinking() {
+    // the side view is the same square drawn from another start with extra nodes
+    let side = VectorPath::new(vec![
+        C::Move((0.5, 0.5)),
+        C::Line((-0.5, 0.5)),
+        C::Line((-0.5, 0.0)),
+        C::Line((-0.5, -0.5)),
+        C::Line((0.5, -0.5)),
+        C::Line((0.5, 0.0)),
+        C::Close,
+    ])
+    .unwrap();
+    let d = Drawing::new(vec![part(vec![Key::new(0.0, 0.0, Some(square(0.5))), Key::new(90.0, 0.0, Some(side))])], Vec::new(), &rig()).unwrap();
+    for yaw in [0.0, 30.0, 45.0, 60.0, 90.0, -120.0] {
+        let s = d.shape(0, yaw, 0.0, &BTreeMap::new(), None).unwrap();
+        assert!((area(&s.points) - 1.0).abs() < 0.03, "yaw {yaw}: area {}", area(&s.points));
     }
-    let forms = BTreeMap::from([("wide".into(), 0.25)]);
-    let p = part.path(&forms, None).unwrap();
-    assert_eq!(p.commands()[0], C::Move((0.0, 0.0)));
-    assert_eq!(p.commands()[1], C::Line((1.25, 0.0)));
-    let replacement =
-        VectorPath::new(vec![C::Move((0.0, 0.0)), C::Cubic((0.0, 1.0), (1.0, 1.0), (1.0, 0.0)), C::Line((0.0, 0.0)), C::Close]).unwrap();
-    if let DrawKind::Contour { variants, .. } = &mut part.kind {
-        variants.insert("curved".into(), replacement);
-    }
-    assert!(Drawing::new(vec![part.clone()], Vec::new(), &rig()).is_err());
-    if let DrawKind::Contour { morphs, .. } = &mut part.kind {
-        morphs.clear();
-    }
-    let drawing = Drawing::new(vec![part.clone()], Vec::new(), &rig()).unwrap();
-    assert_ne!(part.path(&BTreeMap::new(), None), part.path(&BTreeMap::new(), Some("curved")));
-    assert_eq!(drawing.parts().len(), 1);
 }
 #[test]
-fn invalid_paths_bindings_and_overlap_rules_fail_before_rendering() {
-    assert!(VectorPath::new(vec![C::Line((0.0, 0.0)), C::Line((1.0, 0.0))]).is_err());
-    assert!(VectorPath::new(vec![C::Move((f64::NAN, 0.0)), C::Line((1.0, 0.0))]).is_err());
-    let mut part = contour();
-    if let DrawKind::Contour { joint, .. } = &mut part.kind {
-        *joint = 99;
-    }
-    assert!(Drawing::new(vec![part], Vec::new(), &rig()).is_err());
-    assert!(Drawing::new(vec![contour()], vec![("body".into(), "missing".into())], &rig()).is_err());
-    let part = DrawPart { name: "arm".into(), kind: DrawKind::Ribbon { joints: vec![0, 1], widths: vec![0.1, -0.1] }, style: DrawStyle::default() };
-    assert!(Drawing::new(vec![part], Vec::new(), &rig()).is_err());
-}
-#[test]
-fn angular_paths_interpolate_cyclically_and_reject_incompatible_keys() {
-    let mut p = contour();
-    let base = triangle();
-    let target = VectorPath::new(vec![C::Move((0., 0.)), C::Line((2., 0.)), C::Line((0., 1.)), C::Close]).unwrap();
-    p.style.view = Some(mavian_rig::DrawView {
-        joint: 0,
-        paths: BTreeMap::from([(90, target.clone()), (-180, base)]),
-        visible: None,
-        presence: BTreeMap::new(),
-        over: BTreeMap::new(),
-    });
-    assert_eq!(p.view_path(&BTreeMap::new(), None, 45.).unwrap().commands()[1], C::Line((1.5, 0.)));
-    assert_eq!(p.view_path(&BTreeMap::new(), None, 90.).unwrap(), target);
-    let a = p.view_path(&BTreeMap::new(), None, 179.999).unwrap();
-    let b = p.view_path(&BTreeMap::new(), None, -179.999).unwrap();
-    let x = |p: VectorPath| if let C::Line((x, _)) = p.commands()[1] { x } else { panic!() };
-    assert!((x(a) - x(b)).abs() < 0.0001);
-    p.style.view.as_mut().unwrap().paths.insert(45, VectorPath::new(vec![C::Move((0., 0.)), C::Line((1., 0.))]).unwrap());
-    assert!(Drawing::new(vec![p], Vec::new(), &rig()).is_err());
-}
-#[test]
-fn mirrored_angular_winding_is_rejected_instead_of_collapsing_between_keys() {
-    let mut p = contour();
-    let mirrored = VectorPath::new(vec![C::Move((0., 0.)), C::Line((-1., 0.)), C::Line((0., 1.)), C::Close]).unwrap();
-    p.style.view = Some(mavian_rig::DrawView {
-        joint: 0,
-        paths: BTreeMap::from([(90, mirrored)]),
-        visible: None,
-        presence: BTreeMap::new(),
-        over: BTreeMap::new(),
-    });
-    assert!(Drawing::new(vec![p], Vec::new(), &rig()).unwrap_err().0.contains("winding"));
-}
-#[test]
-fn facial_landmarks_need_a_valid_point_frame_and_finite_offsets() {
-    let mut p = contour();
-    p.style.landmark = Some([0.0, 0.0, 0.15]);
-    assert!(Drawing::new(vec![p.clone()], Vec::new(), &rig()).unwrap_err().0.contains("landmarks"));
-    p.name = "child".into();
-    p.style.frame = Some("body".into());
-    assert!(Drawing::new(vec![contour(), p.clone()], Vec::new(), &rig()).unwrap_err().0.contains("point-anchored"));
-    let mut parent = contour();
-    if let DrawKind::Contour { end, .. } = &mut parent.kind {
-        *end = None;
-    }
-    assert!(Drawing::new(vec![parent.clone(), p.clone()], Vec::new(), &rig()).is_ok());
-    p.style.landmark = Some([0.0, f64::NAN, 0.0]);
-    assert!(Drawing::new(vec![parent, p], Vec::new(), &rig()).is_err());
-}
-
-#[test]
-fn grip_drawings_reject_spans_shared_frames_and_explicit_orientation() {
-    let mut p = contour();
-    p.style.grip = true;
-    assert!(Drawing::new(vec![p.clone()], Vec::new(), &rig()).unwrap_err().0.contains("grip drawings"));
-    if let DrawKind::Contour { end, .. } = &mut p.kind {
-        *end = None;
-    }
-    assert!(Drawing::new(vec![p.clone()], Vec::new(), &rig()).is_ok());
-    if let DrawKind::Contour { orient, .. } = &mut p.kind {
-        *orient = Some([0, 1]);
-    }
-    assert!(Drawing::new(vec![p], Vec::new(), &rig()).is_err());
-    let mut p = contour();
-    p.name = "child".into();
-    p.style.grip = true;
-    p.style.frame = Some("body".into());
-    if let DrawKind::Contour { end, .. } = &mut p.kind {
-        *end = None;
-    }
-    assert!(Drawing::new(vec![contour(), p], Vec::new(), &rig()).is_err());
-}
-
-#[test]
-fn projection_presence_and_layer_rules_sample_cyclically() {
-    let mut part = contour();
-    let view = mavian_rig::DrawView {
-        joint: 0,
-        paths: BTreeMap::new(),
-        visible: None,
-        presence: BTreeMap::from([(-180, 0.), (-90, 0.), (0, 1.), (90, 0.)]),
-        over: BTreeMap::from([(-180, vec!["rear".into()]), (0, vec!["front".into()])]),
+fn marks_decide_correspondence_and_must_keep_their_order() {
+    let a = square(0.5).clone();
+    let a = VectorPath::with_marks(a.commands().to_vec(), vec![("top".into(), (0.0, 0.5)), ("bottom".into(), (0.0, -0.5))]).unwrap();
+    let b = VectorPath::with_marks(square(0.5).commands().to_vec(), vec![("top".into(), (0.5, 0.0)), ("bottom".into(), (-0.5, 0.0))]).unwrap();
+    let d = Drawing::new(vec![part(vec![Key::new(0.0, 0.0, Some(a.clone())), Key::new(90.0, 0.0, Some(b))])], Vec::new(), &rig()).unwrap();
+    // the marked top swings a quarter turn: halfway it points at 45 degrees and the square keeps its size
+    let s = d.shape(0, 45.0, 0.0, &BTreeMap::new(), None).unwrap();
+    assert!((area(&s.points) - 1.0).abs() < 0.03);
+    let missing = VectorPath::new(square(0.5).commands().to_vec()).unwrap();
+    let err = Drawing::new(vec![part(vec![Key::new(0.0, 0.0, Some(a.clone())), Key::new(90.0, 0.0, Some(missing))])], Vec::new(), &rig());
+    assert!(err.unwrap_err().0.contains("marks"));
+    let three = |p: [(f64, f64); 3]| {
+        VectorPath::with_marks(square(0.5).commands().to_vec(), vec![("a".into(), p[0]), ("b".into(), p[1]), ("c".into(), p[2])]).unwrap()
     };
-    assert_eq!(view.visibility(0.), 1.);
-    assert_eq!(view.visibility(45.), 0.5);
-    assert_eq!(view.visibility(-45.), 0.5);
-    assert_eq!(view.visibility(179.9), 0.);
-    assert_eq!(view.over_at(179.9), ["rear"]);
-    assert_eq!(view.over_at(-179.9), ["rear"]);
-    part.style.view = Some(view);
-    assert!(Drawing::new(vec![part.clone()], Vec::new(), &rig()).unwrap_err().0.contains("view anchors"));
-    let view = part.style.view.as_mut().unwrap();
-    view.over.clear();
-    view.presence.insert(0, f64::NAN);
-    assert!(Drawing::new(vec![part], Vec::new(), &rig()).is_err());
+    let base = three([(0.0, -0.5), (0.5, 0.0), (0.0, 0.5)]);
+    let swapped = three([(0.0, -0.5), (0.0, 0.5), (0.5, 0.0)]);
+    let err = Drawing::new(vec![part(vec![Key::new(0.0, 0.0, Some(base)), Key::new(90.0, 0.0, Some(swapped))])], Vec::new(), &rig());
+    assert!(err.unwrap_err().0.contains("same order"));
+}
+#[test]
+fn absent_views_hide_the_part_past_halfway() {
+    let d = Drawing::new(vec![part(vec![Key::new(0.0, 0.0, Some(square(0.1))), Key::new(-180.0, 0.0, None)])], Vec::new(), &rig()).unwrap();
+    assert!(d.shape(0, 80.0, 0.0, &BTreeMap::new(), None).is_some());
+    assert!(d.shape(0, 100.0, 0.0, &BTreeMap::new(), None).is_none());
+    assert!(d.shape(0, -100.0, 0.0, &BTreeMap::new(), None).is_none());
+}
+#[test]
+fn pitch_rows_blend_and_clamp() {
+    let low = square(0.5);
+    let high = square(0.5).map(|p| (p.0, p.1 * 0.5 + 1.0));
+    let d = Drawing::new(vec![part(vec![Key::new(0.0, 0.0, Some(low)), Key::new(0.0, 60.0, Some(high))])], Vec::new(), &rig()).unwrap();
+    let mid = d.shape(0, 0.0, 30.0, &BTreeMap::new(), None).unwrap();
+    assert!((centroid(&mid.points).1 - 0.5).abs() < 1e-6);
+    let above = d.shape(0, 10.0, 89.0, &BTreeMap::new(), None).unwrap();
+    assert!((centroid(&above.points).1 - 1.0).abs() < 1e-6);
+}
+#[test]
+fn bones_come_from_the_rig_rest_pose_seen_in_each_view() {
+    let rig = Rig::new(vec![Joint::root("root"), Joint::new("tip", "root", (0.3, 1.0, 0.4))], &[]).unwrap();
+    let mut p = part(vec![Key::new(0.0, 0.0, Some(square(0.1))), Key::new(90.0, 0.0, Some(square(0.1)))]);
+    if let DrawKind::Contour { bind, .. } = &mut p.kind {
+        *bind = vec![0, 1];
+    }
+    let d = Drawing::new(vec![p], Vec::new(), &rig).unwrap();
+    let front = d.shape(0, 0.0, 0.0, &BTreeMap::new(), None).unwrap();
+    let side = d.shape(0, 90.0, 0.0, &BTreeMap::new(), None).unwrap();
+    assert!((front.bones[1].0 - 0.3).abs() < 1e-9 && (front.bones[1].1 - 1.0).abs() < 1e-9);
+    // seen from the right, depth z shows at page x = -z
+    assert!((side.bones[1].0 + 0.4).abs() < 1e-9);
+}
+#[test]
+fn morphs_add_by_weight_and_replacements_swap_the_drawing() {
+    let mut p = part(vec![Key::new(0.0, 0.0, Some(square(0.5)))]);
+    if let DrawKind::Contour { morphs, variants, .. } = &mut p.kind {
+        morphs.insert("grow".into(), square(1.0));
+        variants.insert("dot".into(), square(0.05));
+    }
+    let d = Drawing::new(vec![p], Vec::new(), &rig()).unwrap();
+    let grown = d.shape(0, 0.0, 0.0, &BTreeMap::from([("grow".to_string(), 0.5)]), None).unwrap();
+    assert!((area(&grown.points) - 2.25).abs() < 0.03);
+    let dot = d.shape(0, 0.0, 0.0, &BTreeMap::new(), Some("dot")).unwrap();
+    assert!(area(&dot.points) < 0.011);
+}
+#[test]
+fn invalid_parts_fail_before_rendering() {
+    let r = rig();
+    let make = |f: &dyn Fn(&mut DrawPart)| {
+        let mut p = part(vec![Key::new(0.0, 0.0, Some(square(0.5)))]);
+        f(&mut p);
+        Drawing::new(vec![p], Vec::new(), &r)
+    };
+    assert!(make(&|p| if let DrawKind::Contour { bind, .. } = &mut p.kind { *bind = vec![7] }).is_err());
+    assert!(make(&|p| if let DrawKind::Contour { keys, .. } = &mut p.kind { keys[0].path = None }).is_err());
+    assert!(make(&|p| if let DrawKind::Contour { keys, .. } = &mut p.kind { keys.push(Key::new(180.0, 0.0, None)); keys.push(Key::new(-180.0, 0.0, None)) }).is_err());
+    assert!(make(&|p| p.style.clip = Some("box".into())).is_err());
+    assert!(make(&|p| p.style.grip = true).is_ok());
+    assert!(make(&|p| { p.style.grip = true; if let DrawKind::Contour { bind, .. } = &mut p.kind { *bind = vec![0, 1] } }).is_err());
+    let open = VectorPath::new(vec![C::Move((0., 0.)), C::Line((1., 0.))]).unwrap();
+    assert!(make(&|p| if let DrawKind::Contour { keys, .. } = &mut p.kind { keys[0].path = Some(open.clone()) }).is_err(), "filled parts must be closed");
+    let ribbon = DrawPart { name: "arm".into(), kind: DrawKind::Ribbon { joints: vec![0, 1], widths: vec![0.1, -0.1] }, style: DrawStyle::default() };
+    assert!(Drawing::new(vec![ribbon], Vec::new(), &r).is_err());
+    assert!(Drawing::new(vec![part(vec![Key::new(0.0, 0.0, Some(square(0.5)))])], vec![("box".into(), "box".into())], &r).is_err());
 }

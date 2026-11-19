@@ -192,16 +192,16 @@ fn join_contours(
                         joins.push((ids[i][0], target, (center.x, center.y), center.scale * actor.scale * widths[0] * 2.8));
                     }
                 }
-                DrawKind::Contour { joint, end, .. } => {
+                DrawKind::Contour { bind, .. } => {
                     if let Some(ts) = triangles.get(&ids[i][0]) {
                         let points: Vec<_> = ts.iter().flatten().copied().collect();
-                        if let Some(end) = end
-                            && let (Some(a), Some(z)) = (b.cam.project(fig.joints[*joint]), b.cam.project(fig.joints[*end]))
+                        if bind.len() > 1
+                            && let (Some(a), Some(z)) = (b.cam.project(fig.joints[bind[0]]), b.cam.project(fig.joints[bind[1]]))
                         {
                             let d = (z.x - a.x, z.y - a.y);
                             let len = length(d);
                             let width = points.iter().map(|p| ((p.0 - a.x) * d.1 - (p.1 - a.y) * d.0).abs() / len.max(1e-8)).fold(0.0, f64::max);
-                            joins.push((ids[i][0], target, (a.x, a.y), width * 2.8));
+                            joins.push((ids[i][0], target, (a.x, a.y), width.min(len) * 2.8));
                             continue;
                         }
                         let lo = (points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min), points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min));
@@ -275,6 +275,90 @@ pub(super) fn held_by(motion: Option<&mavian_scene::Motion>) -> Option<(usize, u
         _ => None,
     }
 }
+/// Depth step between neighbouring parts of one layer, metres at actor scale 1.
+const LAYER_STEP: f64 = 0.0005;
+/// Yaw and pitch (degrees) at which the camera sees joint `j`'s own frame.
+pub(super) fn view_angles(fig: &mavian_rig::Figure, cam: &mavian_scene::Camera, j: usize) -> (f64, f64) {
+    let to_cam = (cam.pos - fig.joints[j]).norm();
+    let r = fig.rots[j];
+    let (x, y, z) = (to_cam.dot(r.col(0).norm()), to_cam.dot(r.col(1).norm()), to_cam.dot(r.col(2).norm()));
+    let yaw = (m::atan2(x, z).to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
+    (yaw, m::asin(y.clamp(-1.0, 1.0)).to_degrees())
+}
+/// Screen direction of a joint's up axis; falls back to screen up where the
+/// axis points at the camera.
+fn screen_up(fig: &mavian_rig::Figure, cam: &mavian_scene::Camera, j: usize, reach: f64) -> Point2 {
+    let (Some(o), Some(t)) = (cam.project(fig.joints[j]), cam.project(fig.joints[j] + fig.rots[j].col(1).norm() * reach)) else {
+        return (0.0, -1.0);
+    };
+    let d = (t.x - o.x, t.y - o.y);
+    let len = length(d);
+    let full = reach * o.scale;
+    let w = if full > 0.0 { ((len / full - 0.2) / 0.3).clamp(0.0, 1.0) } else { 0.0 };
+    if len < 1e-9 || w == 0.0 {
+        return (0.0, -1.0);
+    }
+    let up = (d.0 / len * w, (w - 1.0) + d.1 / len * w);
+    let l = length(up);
+    if l < 1e-9 { (0.0, -1.0) } else { (up.0 / l, up.1 / l) }
+}
+/// Depth at a screen point from the nearest projected chain segment.
+fn chain_depth(anchors: &[mavian_scene::Projected], p: Point2) -> f64 {
+    if anchors.len() == 1 {
+        return anchors[0].depth;
+    }
+    let mut best = (f64::INFINITY, anchors[0].depth);
+    for w in anchors.windows(2) {
+        let a = (w[0].x, w[0].y);
+        let d = (w[1].x - a.0, w[1].y - a.1);
+        let u = (dot(sub(p, a), d) / dot(d, d).max(1e-12)).clamp(0.0, 1.0);
+        let q = (a.0 + d.0 * u, a.1 + d.1 * u);
+        let dist = length(sub(p, q));
+        if dist < best.0 - 1e-9 {
+            best = (dist, w[0].depth + (w[1].depth - w[0].depth) * u);
+        }
+    }
+    best.1
+}
+/// Bend a rest outline with a projected joint chain: each point follows the
+/// rest bone segments near it, along the segment by fraction and across it in
+/// metres, weighted by distance.
+fn skin(points: &[Point2], bones: &[Point2], anchors: &[mavian_scene::Projected], scale: f64) -> Vec<Point2> {
+    let segments: Vec<usize> = (0..bones.len() - 1).filter(|&s| length(sub(bones[s + 1], bones[s])) > 1e-5).collect();
+    if segments.is_empty() {
+        let o = anchors[0];
+        let xs = o.scale * scale;
+        return points.iter().map(|p| (o.x + (p.0 - bones[0].0) * xs, o.y - (p.1 - bones[0].1) * xs)).collect();
+    }
+    points
+        .iter()
+        .map(|&p| {
+            let mut sum = (0.0, 0.0);
+            let mut total = 0.0;
+            for &s in &segments {
+                let (a, z) = (bones[s], bones[s + 1]);
+                let d = sub(z, a);
+                let len = length(d);
+                let dir = (d.0 / len, d.1 / len);
+                let rel = sub(p, a);
+                let u = dot(rel, dir) / len;
+                let v = dir.0 * rel.1 - dir.1 * rel.0;
+                let c = u.clamp(0.0, 1.0);
+                let distance = length(sub(p, (a.0 + d.0 * c, a.1 + d.1 * c)));
+                let w = 1.0 / m::powi(distance + 0.004, 4);
+                let (qa, qz) = (anchors[s], anchors[s + 1]);
+                let e = (qz.x - qa.x, qz.y - qa.y);
+                let el = length(e);
+                let n = if el > 1e-9 { (e.1 / el, -e.0 / el) } else { (-1.0, 0.0) };
+                let xs = (qa.scale + (qz.scale - qa.scale) * c) * scale;
+                let q = (qa.x + e.0 * u + n.0 * v * xs, qa.y + e.1 * u + n.1 * v * xs);
+                sum = (sum.0 + q.0 * w, sum.1 + q.1 * w);
+                total += w;
+            }
+            (sum.0 / total, sum.1 / total)
+        })
+        .collect()
+}
 #[allow(clippy::too_many_arguments)]
 pub(super) fn actor(
     b: &mut Builder,
@@ -298,29 +382,48 @@ pub(super) fn actor(
     let first_curve = b.curves.len();
     let first_vertex = b.out.len();
     let first_top = top.len();
+    // every part's outline for this frame, then the cover rules between them
+    let shapes: Vec<Option<mavian_rig::Shape>> = drawing
+        .parts()
+        .iter()
+        .enumerate()
+        .map(|(k, part)| match &part.kind {
+            DrawKind::Contour { view, .. } => {
+                let (yaw, pitch) = view_angles(fig, &f.cam, *view);
+                drawing.shape(k, yaw, pitch, &forms, actor.art.variant(&part.name, f.w))
+            }
+            DrawKind::Ribbon { .. } => None,
+        })
+        .collect();
+    let order = |k: usize| shapes[k].as_ref().map_or(k as f64, |s| s.order);
+    let shown = |k: usize| matches!(drawing.parts()[k].kind, DrawKind::Ribbon { .. }) || shapes[k].is_some();
+    // One layer shares one depth function, taken from its first part's joints;
+    // its parts stack by draw order with a tiny step towards the camera. Across
+    // layers depth stays per pixel, so crossing limbs still sort correctly.
+    let layers: Vec<&str> = (0..drawing.parts().len()).map(|k| drawing.layer(k, &model.rig)).collect();
+    let mut rank = vec![0usize; layers.len()];
+    let mut base = BTreeMap::<&str, usize>::new();
+    for (k, layer) in layers.iter().enumerate() {
+        base.entry(layer).or_insert(k);
+        let mut members: Vec<usize> = (0..layers.len()).filter(|&j| layers[j] == *layer && shown(j)).collect();
+        members.sort_by(|a, b| order(*a).total_cmp(&order(*b)).then(a.cmp(b)));
+        rank[k] = members.iter().position(|&j| j == k).unwrap_or(0);
+    }
+    let joints_of = |k: usize| match &drawing.parts()[k].kind {
+        DrawKind::Contour { bind, .. } => bind.clone(),
+        DrawKind::Ribbon { joints, .. } => joints.clone(),
+    };
+    let layer_anchors: BTreeMap<&str, Option<Vec<mavian_scene::Projected>>> =
+        base.iter().map(|(layer, k)| (*layer, joints_of(*k).iter().map(|j| f.cam.project(fig.joints[*j])).collect())).collect();
     for (k, part) in drawing.parts().iter().enumerate() {
         let id = ids[k][0];
         let start = b.out.len();
-        let frame = part.style.frame.as_deref().map(|n| &drawing.parts()[drawing.part(n).unwrap()]).unwrap_or(part);
-        let angle = {
-            let anchor = match &frame.kind {
-                DrawKind::Contour { joint, .. } => *joint,
-                DrawKind::Ribbon { joints, .. } => joints[0],
-            };
-            let joint = frame.style.view.as_ref().map_or(anchor, |v| v.joint);
-            let view = (f.cam.pos - fig.joints[joint]).norm();
-            let rot = fig.rots[joint];
-            (m::atan2(view.dot(rot.col(0).norm()), view.dot(rot.col(2).norm())).to_degrees() + 180.0).rem_euclid(360.0) - 180.0
-        };
         let over_start = overrides.len() as u32;
-        for (a, below) in drawing.over() {
-            if a == &part.name {
-                overrides.push(ids[drawing.part(below).unwrap()][0]);
-            }
-        }
-        if let Some(view) = &part.style.view {
-            for below in view.over_at(angle) {
-                overrides.push(ids[drawing.part(below).unwrap()][0]);
+        let explicit = drawing.over().iter().filter(|(a, _)| a == &part.name).map(|(_, below)| below);
+        for below in explicit.chain(shapes[k].iter().flat_map(|s| s.over.iter())) {
+            let j = drawing.part(below).unwrap();
+            if shown(j) && !overrides[over_start as usize..].contains(&ids[j][0]) {
+                overrides.push(ids[j][0]);
             }
         }
         let count = overrides.len() as u32 - over_start;
@@ -333,83 +436,51 @@ pub(super) fn actor(
             _pad: [1, 0, 0],
             over_start,
             over_count: count,
-            bias: (0.05 * actor.scale) as f32,
+            bias: 1000.0,
             ..PartStyle::default()
         };
+        let Some(layer_anchors) = layer_anchors[layers[k]].as_deref() else { continue };
+        let layer_depth = |p: Point2| chain_depth(layer_anchors, p);
         let base = st.line * part.style.line * actor.scale * m::pow(sref, st.zoom) * m::pow(SCALE0, 1.0 - st.zoom);
         let style = (base, sref, ink);
-        let shift = part.style.depth * actor.scale;
+        // the step must stay above the depth buffer's resolution at this distance
+        let resolution = layer_anchors.first().map_or(0.0, |a| a.depth * a.depth * 8.0 * f32::EPSILON as f64 / f.cam.near.max(1e-6));
+        let shift = part.style.depth * actor.scale + rank[k] as f64 * (LAYER_STEP * actor.scale).max(resolution);
         match &part.kind {
-            DrawKind::Contour { .. } => {
-                let DrawKind::Contour { joint, end, orient, .. } = &frame.kind else { unreachable!("validated contour frame") };
-                let anchor = part.style.landmark.map_or(fig.joints[*joint], |p| {
-                    fig.joints[*joint] + fig.deformation * fig.rots[*joint] * (Vec3 { x: p[0], y: p[1], z: p[2] } * actor.scale)
-                });
-                let Some(origin) = f.cam.project(anchor) else { continue };
-                let grip = if part.style.grip {
-                    let Some(prop) = shot.props.iter().position(|p| held_by(p.segment(f.w)) == Some((index, *joint))) else { continue };
-                    let (pos, _) = shot.prop_rest(prop, f.w);
-                    let Some(center) = f.cam.project(pos + Vec3::UP * (shot.props[prop].shape.top() * 0.5)) else { continue };
-                    Some((center.x - origin.x, center.y - origin.y))
+            DrawKind::Contour { bind, .. } => {
+                let Some(shape) = &shapes[k] else { continue };
+                let anchors: Option<Vec<_>> = bind.iter().map(|j| f.cam.project(fig.joints[*j])).collect();
+                let Some(anchors) = anchors else { continue };
+                let origin = anchors[0];
+                let points: Vec<Point2> = if bind.len() > 1 {
+                    skin(&shape.points, &shape.bones, &anchors, actor.scale)
                 } else {
-                    None
+                    let up = if part.style.grip {
+                        let Some(prop) = shot.props.iter().position(|p| held_by(p.segment(f.w)) == Some((index, bind[0]))) else { continue };
+                        let (pos, _) = shot.prop_rest(prop, f.w);
+                        let Some(center) = f.cam.project(pos + Vec3::UP * (shot.props[prop].shape.top() * 0.5)) else { continue };
+                        let d = (center.x - origin.x, center.y - origin.y);
+                        let len = length(d);
+                        if len > 1e-8 { (d.0 / len, d.1 / len) } else { (0.0, -1.0) }
+                    } else {
+                        screen_up(fig, &f.cam, bind[0], 0.1 * actor.scale)
+                    };
+                    let right = (-up.1, up.0);
+                    let xs = origin.scale * actor.scale;
+                    shape
+                        .points
+                        .iter()
+                        .map(|p| (origin.x + (right.0 * p.0 + up.0 * p.1) * xs, origin.y + (right.1 * p.0 + up.1 * p.1) * xs))
+                        .collect()
                 };
-                let destination = match end {
-                    Some(j) => {
-                        let Some(p) = f.cam.project(fig.joints[*j]) else { continue };
-                        Some(p)
-                    }
-                    None => None,
-                };
-                let axis = if let Some(direction) = grip {
-                    direction
-                } else if let Some(e) = &destination {
-                    (e.x - origin.x, e.y - origin.y)
-                } else if let Some([a, z]) = orient {
-                    match (f.cam.project(fig.joints[*a]), f.cam.project(fig.joints[*z])) {
-                        (Some(a), Some(z)) => (z.x - a.x, z.y - a.y),
-                        _ => (0.0, -1.0),
-                    }
-                } else {
-                    (0.0, -1.0)
-                };
-                let len = length(axis);
-                let up = if len > 1e-8 { (axis.0 / len, axis.1 / len) } else { (0.0, -1.0) };
-                let right = (-up.1, up.0);
-                let ys = if destination.is_some() { len } else { origin.scale * actor.scale };
-                let xs = origin.scale * actor.scale;
-                let visibility = part.style.view.as_ref().map_or(1.0, |v| v.visibility(angle));
-                if visibility == 0.0 {
-                    continue;
-                }
-                let path = part.view_path(&forms, actor.art.variant(&part.name, f.w), angle).unwrap();
-                let mut local = path.flatten(0.2 / xs.max(ys).max(1.0));
-                if visibility < 1.0 && !local.is_empty() {
-                    let center =
-                        (local.iter().map(|p| p.0).sum::<f64>() / local.len() as f64, local.iter().map(|p| p.1).sum::<f64>() / local.len() as f64);
-                    for p in &mut local {
-                        p.0 = center.0 + (p.0 - center.0) * visibility;
-                        p.1 = center.1 + (p.1 - center.1) * visibility;
-                    }
-                }
-                let points: Vec<_> = local
-                    .iter()
-                    .map(|p| (origin.x + right.0 * p.0 * xs + up.0 * p.1 * ys, origin.y + right.1 * p.0 * xs + up.1 * p.1 * ys))
-                    .collect();
-                let depth = |p: Point2| {
-                    origin.depth
-                        + destination
-                            .as_ref()
-                            .map_or(0.0, |e| (e.depth - origin.depth) * (dot(sub(p, (origin.x, origin.y)), up) / len.max(1e-8)).clamp(0.0, 1.0))
-                        - shift
-                };
-                if points.iter().any(|p| depth(*p) <= f.cam.near) {
+                let depth = |p: Point2| layer_depth(p) - shift;
+                if anchors.iter().chain(layer_anchors).any(|a| a.depth - shift <= f.cam.near) {
                     continue;
                 }
                 if part.style.fill.is_some() {
                     fill(b, id, &[points], false, true, &depth, style);
                 } else {
-                    curve(b, id, &points, path.closed(), &depth, style);
+                    curve(b, id, &points, shape.closed, &depth, style);
                 }
             }
             DrawKind::Ribbon { joints, widths } => {
