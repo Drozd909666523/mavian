@@ -362,9 +362,24 @@ impl PyModel {
             return Err(PyValueError::new_err(format!("'{part}' has no outline")));
         };
         let joint = self.model.rig.joints()[bind[0]].name.clone();
+        let rest = self.model.rig.pose().build().map_err(|e| PyValueError::new_err(e.0))?;
+        let (joints, _) = self.model.rig.fk(&rest, 0.0, 1.0);
+        let (r, u) = mavian_rig::view_basis(yaw, pitch);
+        // the rest joints seen orthographically, relative to the first bound
+        // joint, on a screen with y down as the renderer skins onto
+        let at = |j: usize| {
+            let d = joints[j] - joints[bind[0]];
+            mavian_rig::Anchor { x: d.x * r[0] + d.y * r[1] + d.z * r[2], y: -(d.x * u[0] + d.y * u[1] + d.z * u[2]), scale: 1.0 }
+        };
+        let anchors: Vec<_> = bind.iter().map(|j| at(*j)).collect();
         Ok(d.shape(i, yaw, pitch, &std::collections::BTreeMap::new(), None).map(|s| {
-            let origin = s.bones.first().copied().unwrap_or((0.0, 0.0));
-            (joint, s.points.iter().map(|p| (p.0 - origin.0, p.1 - origin.1)).collect())
+            let points = if bind.len() > 1 {
+                s.skinned(&anchors, 1.0)
+            } else {
+                let o = s.bones.first().copied().unwrap_or((0.0, 0.0));
+                s.points.iter().map(|p| (p.0 - o.0, -(p.1 - o.1))).collect()
+            };
+            (joint, points.iter().map(|p| (p.0, -p.1)).collect())
         }))
     }
     #[new]

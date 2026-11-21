@@ -280,7 +280,29 @@
         ],
         "fill": "#f0c9a6",
         "group": "face",
+        "order": 0,
+        "pixels": 5000
+      },
+      "face": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#f0c9a6",
+        "group": "face",
+        "mode": "visible",
+        "solid": "head",
+        "ignore": [
+          "head",
+          "mouth",
+          "eye_l",
+          "eye_r",
+          "iris_l",
+          "iris_r",
+          "brow_l",
+          "brow_r"
+        ],
         "order": 2,
+        "root": "head",
         "pixels": 5000
       },
       "mouth": {
@@ -293,7 +315,10 @@
         "order": 3,
         "line": 0,
         "min_pixels": 20,
-        "support": 4
+        "support": 4,
+        "ignore": [
+          "face"
+        ]
       },
       "eye_l": {
         "bind": [
@@ -305,7 +330,8 @@
         "order": 4,
         "line": 0.4,
         "ignore": [
-          "iris_l"
+          "iris_l",
+          "face"
         ],
         "min_pixels": 20,
         "support": 4
@@ -320,7 +346,8 @@
         "order": 4,
         "line": 0.4,
         "ignore": [
-          "iris_r"
+          "iris_r",
+          "face"
         ],
         "min_pixels": 20,
         "support": 4
@@ -336,7 +363,8 @@
         "line": 0,
         "clip": "eye_l",
         "ignore": [
-          "eye_l"
+          "eye_l",
+          "face"
         ],
         "min_pixels": 8,
         "support": 4
@@ -352,7 +380,8 @@
         "line": 0,
         "clip": "eye_r",
         "ignore": [
-          "eye_r"
+          "eye_r",
+          "face"
         ],
         "min_pixels": 8,
         "support": 4
@@ -367,7 +396,10 @@
         "order": 6,
         "line": 0,
         "min_pixels": 8,
-        "support": 4
+        "support": 4,
+        "ignore": [
+          "face"
+        ]
       },
       "brow_r": {
         "bind": [
@@ -379,7 +411,10 @@
         "order": 6,
         "line": 0,
         "min_pixels": 8,
-        "support": 4
+        "support": 4,
+        "ignore": [
+          "face"
+        ]
       },
       "hair": {
         "bind": [
@@ -387,8 +422,8 @@
         ],
         "fill": "#3b2c26",
         "group": "face",
-        "mode": "visible",
-        "order": 7,
+        "mode": "full",
+        "order": 1,
         "line": 0.5
       }
     },

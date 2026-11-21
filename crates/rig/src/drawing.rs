@@ -272,6 +272,25 @@ pub struct Shape<'a> {
     pub bones: Vec<Point2>,
     pub order: f64,
     pub over: &'a [String],
+    /// A chain between drawn views: each view's (weight, points, bones), to
+    /// skin one by one before blending (empty: use points and bones).
+    pub keyed: Vec<(f64, Vec<Point2>, Vec<Point2>)>,
+}
+impl Shape<'_> {
+    /// The outline skinned onto projected joints (see 'skin').
+    pub fn skinned(&self, anchors: &[Anchor], scale: f64) -> Vec<Point2> {
+        if self.keyed.is_empty() {
+            return skin(&self.points, &self.bones, anchors, scale);
+        }
+        let mut out = vec![(0.0, 0.0); self.points.len()];
+        for (w, points, bones) in &self.keyed {
+            for (o, p) in out.iter_mut().zip(skin(points, bones, anchors, scale)) {
+                o.0 += p.0 * w;
+                o.1 += p.1 * w;
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone)]
@@ -334,6 +353,42 @@ fn grid_weights(keys: &[(f64, f64)], yaw: f64, pitch: f64) -> Vec<(usize, f64)> 
     out
 }
 
+/// Can each view of a chain be skinned on its own? Only for a limb: thin
+/// around its bones (a wide part such as a torso would swing its far edges
+/// with every bend of the chain) and with every bone clearly visible in
+/// every view (a foot seen from the front has almost no foot bone to follow).
+fn limb_like(present: &[(usize, f64)], keys: &[PreparedKey]) -> bool {
+    let seg = |b: &[Point2], s: usize| m::hypot(b[s + 1].0 - b[s].0, b[s + 1].1 - b[s].1);
+    let n = keys[present[0].0].bones.len();
+    for s in 0..n - 1 {
+        let longest = present.iter().map(|(i, _)| seg(&keys[*i].bones, s)).fold(0.0, f64::max);
+        if present.iter().any(|(i, _)| seg(&keys[*i].bones, s) < 0.5 * longest) {
+            return false;
+        }
+    }
+    present.iter().all(|(i, _)| {
+        let (bones, samples) = (&keys[*i].bones, keys[*i].samples.as_deref().unwrap_or(&[]));
+        let length: f64 = (0..n - 1).map(|s| seg(bones, s)).sum();
+        let far = samples
+            .iter()
+            .map(|p| {
+                (0..n - 1)
+                    .map(|s| {
+                        let (a, z) = (bones[s], bones[s + 1]);
+                        let d = (z.0 - a.0, z.1 - a.1);
+                        let t = (((p.0 - a.0) * d.0 + (p.1 - a.1) * d.1) / (d.0 * d.0 + d.1 * d.1).max(1e-12)).clamp(0.0, 1.0);
+                        m::hypot(p.0 - a.0 - d.0 * t, p.1 - a.1 - d.1 * t)
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max);
+        far < LIMB_WIDTH * length
+    })
+}
+
+/// A limb reaches at most this fraction of its chain's length from its bones.
+const LIMB_WIDTH: f64 = 0.2;
+
 impl Prepared {
     fn shape(&self, yaw: f64, pitch: f64, forms: &BTreeMap<String, f64>) -> Option<Shape<'_>> {
         let grid: Vec<_> = self.keys.iter().map(|k| (k.yaw, k.pitch)).collect();
@@ -356,13 +411,21 @@ impl Prepared {
             .collect();
         let views: Vec<(&[Point2], f64)> = present.iter().map(|(i, w)| (self.keys[*i].samples.as_deref().unwrap(), w / total)).collect();
         let mut points = shape::blend(&views, self.closed);
+        // A chain also keeps each view with its own bones: skinned onto the
+        // frame's joints one by one and blended after, an arm drawn slanting
+        // in one view and upright in the next turns instead of thinning.
+        let mut keyed: Vec<(f64, Vec<Point2>, Vec<Point2>)> = if key.bones.len() > 1 && present.len() > 1 && limb_like(&present, &self.keys) {
+            present.iter().map(|(i, w)| (w / total, self.keys[*i].samples.clone().unwrap(), self.keys[*i].bones.clone())).collect()
+        } else {
+            Vec::new()
+        };
         // turning towards a view where it is absent, the part narrows to nothing
         // across the screen, as a feature turning away does, instead of popping
         let presence = total / all;
         if presence < 1.0 - 1e-9 {
             let squash = ((presence - 0.5) / 0.5).clamp(0.0, 1.0);
             let c = shape::centroid(&points);
-            for p in &mut points {
+            for p in points.iter_mut().chain(keyed.iter_mut().flat_map(|k| k.1.iter_mut())) {
                 p.0 = c.0 + (p.0 - c.0) * squash;
             }
         }
@@ -381,20 +444,22 @@ impl Prepared {
                 let p = project(self.keys[*i].yaw, self.keys[*i].pitch);
                 (acc.0 + p.0 * w / total, acc.1 + p.1 * w / total)
             });
-            for p in &mut points {
+            for p in points.iter_mut().chain(keyed.iter_mut().flat_map(|k| k.1.iter_mut())) {
                 p.0 += want.0 - along.0;
                 p.1 += want.1 - along.1;
             }
         }
         for (name, delta) in &self.morphs {
             if let Some(w) = forms.get(name) {
-                for (p, d) in points.iter_mut().zip(delta) {
-                    p.0 += d.0 * w;
-                    p.1 += d.1 * w;
+                for pts in std::iter::once(&mut points).chain(keyed.iter_mut().map(|k| &mut k.1)) {
+                    for (p, d) in pts.iter_mut().zip(delta) {
+                        p.0 += d.0 * w;
+                        p.1 += d.1 * w;
+                    }
                 }
             }
         }
-        Some(Shape { points, closed: self.closed, bones, order: key.order, over: &key.over })
+        Some(Shape { points, closed: self.closed, bones, order: key.order, over: &key.over, keyed })
     }
 }
 
@@ -659,6 +724,57 @@ fn prepare_views(
         })
         .collect();
     Ok(Prepared { closed: base_path.closed(), anchor: None, keys, morphs, variants: BTreeMap::new() })
+}
+
+/// A projected joint for skinning: screen position (y down) and scale.
+#[derive(Clone, Copy, Debug)]
+pub struct Anchor {
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+}
+
+/// Skin a chain part's outline from its rest bones (page coordinates, y up)
+/// onto projected joints (screen coordinates, y down; each with its scale):
+/// every point follows the bones near it, weighted by inverse distance.
+pub fn skin(points: &[Point2], bones: &[Point2], anchors: &[Anchor], scale: f64) -> Vec<Point2> {
+    let length = |a: Point2| m::hypot(a.0, a.1);
+    let sub = |a: Point2, b: Point2| (a.0 - b.0, a.1 - b.1);
+    let dot = |a: Point2, b: Point2| a.0 * b.0 + a.1 * b.1;
+    let segments: Vec<usize> = (0..bones.len() - 1).filter(|&s| length(sub(bones[s + 1], bones[s])) > 1e-5).collect();
+    if segments.is_empty() {
+        let o = anchors[0];
+        let xs = o.scale * scale;
+        return points.iter().map(|p| (o.x + (p.0 - bones[0].0) * xs, o.y - (p.1 - bones[0].1) * xs)).collect();
+    }
+    points
+        .iter()
+        .map(|&p| {
+            let mut sum = (0.0, 0.0);
+            let mut total = 0.0;
+            for &s in &segments {
+                let (a, z) = (bones[s], bones[s + 1]);
+                let d = sub(z, a);
+                let len = length(d);
+                let dir = (d.0 / len, d.1 / len);
+                let rel = sub(p, a);
+                let u = dot(rel, dir) / len;
+                let v = dir.0 * rel.1 - dir.1 * rel.0;
+                let c = u.clamp(0.0, 1.0);
+                let distance = length(sub(p, (a.0 + d.0 * c, a.1 + d.1 * c)));
+                let w = 1.0 / m::powi(distance + 0.004, 4);
+                let (qa, qz) = (anchors[s], anchors[s + 1]);
+                let e = (qz.x - qa.x, qz.y - qa.y);
+                let el = length(e);
+                let n = if el > 1e-9 { (e.1 / el, -e.0 / el) } else { (-1.0, 0.0) };
+                let xs = (qa.scale + (qz.scale - qa.scale) * c) * scale;
+                let q = (qa.x + e.0 * u + n.0 * v * xs, qa.y + e.1 * u + n.1 * v * xs);
+                sum = (sum.0 + q.0 * w, sum.1 + q.1 * w);
+                total += w;
+            }
+            (sum.0 / total, sum.1 / total)
+        })
+        .collect()
 }
 
 #[cfg(test)]

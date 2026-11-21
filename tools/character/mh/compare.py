@@ -2,6 +2,7 @@
 
     mavian py tools/character/mh/compare.py tools/character/mh/ren.json [--model MODEL_8] [--pitch] [--tag name]
     mavian py tools/character/mh/compare.py --summary out/characters/ren/compare-name.csv
+    mavian py tools/character/mh/compare.py tools/character/mh/ren.json --draw 22.5[,pitch]   # overlay picture
 
 The model (assets/<name>.py) is built from a few drawn pages; the solids that
 produced them give the true outline of every part at any angle. For each view
@@ -66,6 +67,24 @@ def measure(truth, drawn):
     return (a & b).sum() / union if union else 1.0, mean_distance(truth, drawn)
 
 
+def overlay(recipe, model, solids, joints, yaw, pitch, path):
+    """An SVG with every part's true outline (green) under the blended one (red)."""
+    view = basis(yaw, pitch)
+    truth = pages.shapes_in(recipe, solids, view)
+    lines = []
+    for part in model.drawing_parts:
+        if part in truth:
+            pts = " ".join(f"{x:.4f},{-y:.4f}" for x, y in truth[part])
+            lines.append(f'<polygon points="{pts}" fill="#2a2" fill-opacity="0.12" stroke="#2a2" stroke-width="0.002"/>')
+        got = model.outline(part, yaw, pitch)
+        if got is not None:
+            o = project(joints[got[0]], view)
+            pts = " ".join(f"{o[0] + x:.4f},{-(o[1] + y):.4f}" for x, y in got[1])
+            lines.append(f'<polygon points="{pts}" fill="none" stroke="#d22" stroke-width="0.002"/>')
+    path.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1300" viewBox="-0.6 -1.9 1.2 1.95">'
+                    f'<rect x="-0.6" y="-1.9" width="1.2" height="1.95" fill="white"/>{"".join(lines)}</svg>')
+
+
 def main():
     args = sys.argv[1:]
     if args[0] == "--summary":
@@ -81,6 +100,14 @@ def main():
     sys.path.insert(0, str(ROOT / "assets"))
     model = getattr(importlib.import_module(recipe["name"]), model_name)
     solids, joints = pages.load(recipe)
+    if "--draw" in args:
+        # mavian py compare.py recipe.json --draw yaw[,pitch]: one overlay picture
+        yaw, _, pitch = args[args.index("--draw") + 1].partition(",")
+        path = ROOT / "out" / "characters" / recipe["name"] / f"overlay-{model_name}-{yaw}-{pitch or 0}.svg"
+        overlay(recipe, model, solids, joints, float(yaw), float(pitch or 0), path)
+        print("wrote", path.relative_to(ROOT))
+        sys.stdout.flush()
+        return
     parts = [p for p in model.drawing_parts if "@" not in p]
     pitches = (-30, 0, 30) if "--pitch" in args else (0,)
     rows = []

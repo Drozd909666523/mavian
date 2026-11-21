@@ -11,6 +11,8 @@ Each page is an orthographic view. A part is drawn one of two ways:
   what an illustrator draws for features that wrap around their base;
 - "against": a list of parts from other groups that trim it where they are
   nearer (the skin of the neck under a collar).
+"solid" draws a part from another part's solids: the whole head under the hair
+and, over the hair, the face where the skin shows.
 Pure Python with numpy and Pillow.
 """
 import json
@@ -156,6 +158,7 @@ def shapes_in(recipe, solids, view):
     eps = spec.get("simplify", 0.0006)
     shapes = {}
     groups = {}
+    solids = {**solids, **{name: solids[part["solid"]] for name, part in spec["parts"].items() if part.get("solid") in solids}}
     for name, part in spec["parts"].items():
         if name in solids:
             groups.setdefault(part.get("group", name), []).append(name)
@@ -292,6 +295,7 @@ def view_page(recipe, solids, joints, yaw, pitch, title):
     spec = recipe["pages"]
     view = basis(yaw, pitch)
     shapes = shapes_in(recipe, solids, view)
+    solids = {**solids, **{n: solids[p["solid"]] for n, p in spec["parts"].items() if p.get("solid") in solids}}
     root = ET.Element("svg", {"xmlns": "http://www.w3.org/2000/svg", "width": "900", "height": "1300",
                               "viewBox": "-0.6 -1.9 1.2 1.95", "data-mavian-scale": "1", "data-mavian-origin": "0 0",
                               "data-mavian-line-width": f"{spec['line_width']}", "data-over": "[]"})

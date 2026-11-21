@@ -320,42 +320,6 @@ fn plane_depth(anchors: &[mavian_scene::Projected], p: Point2) -> f64 {
 /// Bend a rest outline with a projected joint chain: each point follows the
 /// rest bone segments near it, along the segment by fraction and across it in
 /// metres, weighted by distance.
-fn skin(points: &[Point2], bones: &[Point2], anchors: &[mavian_scene::Projected], scale: f64) -> Vec<Point2> {
-    let segments: Vec<usize> = (0..bones.len() - 1).filter(|&s| length(sub(bones[s + 1], bones[s])) > 1e-5).collect();
-    if segments.is_empty() {
-        let o = anchors[0];
-        let xs = o.scale * scale;
-        return points.iter().map(|p| (o.x + (p.0 - bones[0].0) * xs, o.y - (p.1 - bones[0].1) * xs)).collect();
-    }
-    points
-        .iter()
-        .map(|&p| {
-            let mut sum = (0.0, 0.0);
-            let mut total = 0.0;
-            for &s in &segments {
-                let (a, z) = (bones[s], bones[s + 1]);
-                let d = sub(z, a);
-                let len = length(d);
-                let dir = (d.0 / len, d.1 / len);
-                let rel = sub(p, a);
-                let u = dot(rel, dir) / len;
-                let v = dir.0 * rel.1 - dir.1 * rel.0;
-                let c = u.clamp(0.0, 1.0);
-                let distance = length(sub(p, (a.0 + d.0 * c, a.1 + d.1 * c)));
-                let w = 1.0 / m::powi(distance + 0.004, 4);
-                let (qa, qz) = (anchors[s], anchors[s + 1]);
-                let e = (qz.x - qa.x, qz.y - qa.y);
-                let el = length(e);
-                let n = if el > 1e-9 { (e.1 / el, -e.0 / el) } else { (-1.0, 0.0) };
-                let xs = (qa.scale + (qz.scale - qa.scale) * c) * scale;
-                let q = (qa.x + e.0 * u + n.0 * v * xs, qa.y + e.1 * u + n.1 * v * xs);
-                sum = (sum.0 + q.0 * w, sum.1 + q.1 * w);
-                total += w;
-            }
-            (sum.0 / total, sum.1 / total)
-        })
-        .collect()
-}
 /// A drawing to put into one frame, whoever owns it: an actor or a prop.
 pub(super) struct Sheet<'a> {
     pub drawing: &'a mavian_rig::Drawing,
@@ -466,7 +430,8 @@ pub(super) fn draw(
                 let Some(anchors) = anchors else { continue };
                 let origin = anchors[0];
                 let points: Vec<Point2> = if bind.len() > 1 {
-                    skin(&shape.points, &shape.bones, &anchors, scale)
+                    let anchors: Vec<mavian_rig::Anchor> = anchors.iter().map(|a| mavian_rig::Anchor { x: a.x, y: a.y, scale: a.scale }).collect();
+                    shape.skinned(&anchors, scale)
                 } else {
                     let up = if let Some((_, _, toward)) = sheet.held[k] {
                         toward
