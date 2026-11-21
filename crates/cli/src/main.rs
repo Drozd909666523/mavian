@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::Instant;
 
-const USAGE: &str = "usage: mavian list | render|digest|check|dump|compare|contacts|steps|grabs|placements <shot> [-v variant] [--all] [--no-video] \
+const USAGE: &str = "usage: mavian list | py <script.py> [args] | render|digest|check|dump|compare|contacts|steps|grabs|placements <shot> [-v variant] [--all] [--no-video] \
                      [--layers paint,lines,sketch] [--gpu low-power|high-performance|cpu] [--cpu] [--vector] [--contacts]\n\
                      <shot> is a shot file (shots/x.py) or a built-in shot";
 
@@ -658,6 +658,11 @@ fn parse(args: &[String]) -> Result<(String, Opts), String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let run_all = || -> Result<bool, String> {
+        if args.first().is_some_and(|a| a == "py") {
+            let script = args.get(1).ok_or(USAGE)?;
+            mavian_py::run_script(Path::new(script), &args[2..])?;
+            return Ok(true);
+        }
         let (cmd, o) = parse(&args)?;
         if cmd == "list" {
             for (n, _) in mavian_shots::all() {

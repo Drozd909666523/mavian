@@ -151,7 +151,6 @@
         ],
         "fill": "#2f3a58",
         "layer": "foot_l",
-        "marks": "ends",
         "line": 0.5
       },
       "shoe_r": {
@@ -162,7 +161,6 @@
         ],
         "fill": "#2f3a58",
         "layer": "foot_r",
-        "marks": "ends",
         "line": 0.5
       },
       "leg_l": {
@@ -172,7 +170,6 @@
           "foot_l"
         ],
         "fill": "#46597a",
-        "marks": "ends",
         "root": "hips"
       },
       "leg_r": {
@@ -182,7 +179,6 @@
           "foot_r"
         ],
         "fill": "#46597a",
-        "marks": "ends",
         "root": "hips"
       },
       "hips": {
@@ -227,8 +223,7 @@
           "hand_l"
         ],
         "fill": "#f0c9a6",
-        "group": "arm_l",
-        "marks": "ends"
+        "group": "arm_l"
       },
       "sleeve_l": {
         "bind": [
@@ -239,7 +234,6 @@
         "fill": "#f1ede2",
         "group": "arm_l",
         "mode": "visible",
-        "marks": "ends",
         "order": 1,
         "root": "tee"
       },
@@ -250,8 +244,7 @@
           "hand_r"
         ],
         "fill": "#f0c9a6",
-        "group": "arm_r",
-        "marks": "ends"
+        "group": "arm_r"
       },
       "sleeve_r": {
         "bind": [
@@ -262,7 +255,6 @@
         "fill": "#f1ede2",
         "group": "arm_r",
         "mode": "visible",
-        "marks": "ends",
         "order": 1,
         "root": "tee"
       },
@@ -288,7 +280,6 @@
         ],
         "fill": "#f0c9a6",
         "group": "face",
-        "marks": "four",
         "order": 2,
         "pixels": 5000
       },
@@ -301,7 +292,8 @@
         "mode": "visible",
         "order": 3,
         "line": 0,
-        "min_pixels": 20
+        "min_pixels": 20,
+        "support": 4
       },
       "eye_l": {
         "bind": [
@@ -315,7 +307,8 @@
         "ignore": [
           "iris_l"
         ],
-        "min_pixels": 20
+        "min_pixels": 20,
+        "support": 4
       },
       "eye_r": {
         "bind": [
@@ -329,7 +322,8 @@
         "ignore": [
           "iris_r"
         ],
-        "min_pixels": 20
+        "min_pixels": 20,
+        "support": 4
       },
       "iris_l": {
         "bind": [
@@ -344,7 +338,8 @@
         "ignore": [
           "eye_l"
         ],
-        "min_pixels": 8
+        "min_pixels": 8,
+        "support": 4
       },
       "iris_r": {
         "bind": [
@@ -359,7 +354,8 @@
         "ignore": [
           "eye_r"
         ],
-        "min_pixels": 8
+        "min_pixels": 8,
+        "support": 4
       },
       "brow_l": {
         "bind": [
@@ -370,7 +366,8 @@
         "mode": "visible",
         "order": 6,
         "line": 0,
-        "min_pixels": 8
+        "min_pixels": 8,
+        "support": 4
       },
       "brow_r": {
         "bind": [
@@ -381,7 +378,8 @@
         "mode": "visible",
         "order": 6,
         "line": 0,
-        "min_pixels": 8
+        "min_pixels": 8,
+        "support": 4
       },
       "hair": {
         "bind": [
@@ -393,7 +391,8 @@
         "order": 7,
         "line": 0.5
       }
-    }
+    },
+    "support": 12
   },
   "hands": {
     "curl": 25,

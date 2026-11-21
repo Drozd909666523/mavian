@@ -149,9 +149,9 @@ def contour(mask, raster, eps):
     return ccw(simplify(points, eps))
 
 
-def view_page(recipe, solids, joints, yaw, pitch, title):
+def shapes_in(recipe, solids, view):
+    """Every part's outline in one view (page coordinates), absent parts left out."""
     spec = recipe["pages"]
-    view = basis(yaw, pitch)
     px = spec.get("pixels_per_metre", 2500.0)
     eps = spec.get("simplify", 0.0006)
     shapes = {}
@@ -193,11 +193,110 @@ def view_page(recipe, solids, joints, yaw, pitch, title):
             outline = contour(mask, raster, eps)
             if outline:
                 shapes[name] = outline
+    return shapes
+
+
+def support_marks(points, count):
+    """Marks at the outline's farthest points in 'count' screen directions
+    (offset half a step so flat tops and sides do not tie). The same directions
+    on every page give correspondence that slides with the silhouette as it
+    turns, instead of arc length that spins the outline around."""
+    pts = []
+    for a, b in zip(points, points[1:] + points[:1]):   # dense: marks between vertices too
+        n = max(int(np.hypot(b[0] - a[0], b[1] - a[1]) / 0.0005), 1)
+        pts += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(n)]
+    pts = np.array(pts)
+    n = len(pts)
+    gap = max(1, min(8, n // (2 * count)))   # marks at least 4 mm apart where it fits
+    first = int(np.argmax(pts @ np.array([np.cos(np.pi / count), np.sin(np.pi / count)])))
+    pts = np.roll(pts, -first, axis=0)
+    order = [0]
+    for k in range(1, count):
+        a = 2 * np.pi * (k + 0.5) / count
+        # the farthest point in this direction among those still left in order,
+        # leaving room for the remaining marks
+        lo, hi = order[-1] + gap, n - (count - k) * gap
+        if hi < lo:
+            raise ValueError("outline too short for its marks")
+        order.append(lo + int(np.argmax(pts[lo:hi + 1] @ np.array([np.cos(a), np.sin(a)]))))
+    return {f"s{k:02d}": tuple(pts[o]) for k, o in enumerate(order)}
+
+
+def draw_order(recipe, solids, shapes, view):
+    """Parts in drawing order: groups nearer the camera where they overlap come
+    later (an arm over the shirt seen from its side, under it from the other),
+    then each group's own order."""
+    spec = recipe["pages"]
+    groups = {}
+    for name in shapes:
+        groups.setdefault(spec["parts"][name].get("group", name), []).append(name)
+    names = list(groups)
+    allpts = np.concatenate([solids[n] for g in names for n in groups[g]])
+    sx, sy, _ = flat(allpts, view)
+    raster = Raster(sx.min() - 0.01, sy.max() + 0.01, sx.max() + 0.01, sy.min() - 0.01, 500.0)
+    depth = []
+    for g in names:
+        tris = np.concatenate([solids[n] for n in groups[g]])
+        depth.append(depth_map(raster, tris, view))
+    after = {g: set() for g in names}   # g -> groups drawn before g
+    for i, a in enumerate(names):
+        for j in range(i + 1, len(names)):
+            both = ~np.isnan(depth[i]) & ~np.isnan(depth[j])
+            if both.sum() < 4:
+                continue
+            nearer = np.mean(depth[i][both] > depth[j][both])
+            if nearer > 0.5:
+                after[a].add(names[j])
+            else:
+                after[names[j]].add(a)
+    mean = {g: np.nanmean(depth[i]) for i, g in enumerate(names)}
+    done, out = set(), []
+    while len(done) < len(names):
+        ready = [g for g in names if g not in done and after[g] <= done]
+        if not ready:   # a cycle: the farthest group first
+            ready = [min((g for g in names if g not in done), key=lambda g: mean[g])]
+        g = min(ready, key=lambda g: mean[g])
+        done.add(g)
+        out += sorted(groups[g], key=lambda n: (spec["parts"][n].get("order", 0.0), list(spec["parts"]).index(n)))
+    return out
+
+
+def depth_map(raster, tris, view):
+    """Nearest depth per pixel of a set of triangles (NaN where empty)."""
+    depth = np.full((raster.h, raster.w), -np.inf)
+    jj, ii = np.mgrid[0:raster.h, 0:raster.w]
+    sx, sy, sz = flat(tris, view)
+    px, py = raster.pixel(sx, sy)
+    for (ax, bx, cx), (ay, by, cy), (az, bz, cz) in zip(px, py, sz):
+        i0, i1 = int(max(min(ax, bx, cx), 0)), int(min(max(ax, bx, cx), raster.w - 1)) + 1
+        j0, j1 = int(max(min(ay, by, cy), 0)), int(min(max(ay, by, cy), raster.h - 1)) + 1
+        if i1 <= i0 or j1 <= j0:
+            continue
+        area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
+        if abs(area) < 1e-12:
+            continue
+        x, y = ii[j0:j1, i0:i1] + 0.5, jj[j0:j1, i0:i1] + 0.5
+        w1 = ((x - ax) * (cy - ay) - (cx - ax) * (y - ay)) / area
+        w2 = ((bx - ax) * (y - ay) - (x - ax) * (by - ay)) / area
+        w0 = 1 - w1 - w2
+        inside = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
+        z = w0 * az + w1 * bz + w2 * cz
+        d = depth[j0:j1, i0:i1]
+        win = inside & (z > d)
+        d[win] = z[win]
+    depth[np.isinf(depth)] = np.nan
+    return depth
+
+
+def view_page(recipe, solids, joints, yaw, pitch, title):
+    spec = recipe["pages"]
+    view = basis(yaw, pitch)
+    shapes = shapes_in(recipe, solids, view)
     root = ET.Element("svg", {"xmlns": "http://www.w3.org/2000/svg", "width": "900", "height": "1300",
                               "viewBox": "-0.6 -1.9 1.2 1.95", "data-mavian-scale": "1", "data-mavian-origin": "0 0",
                               "data-mavian-line-width": f"{spec['line_width']}", "data-over": "[]"})
     ET.SubElement(root, "title").text = f"{recipe['title']}, {title} view"
-    drawn = sorted(shapes, key=lambda n: (spec["parts"][n].get("order", 0.0), list(spec["parts"]).index(n)))
+    drawn = draw_order(recipe, solids, shapes, view)
     marks = []
     for name in drawn:
         part, points = spec["parts"][name], shapes[name]
@@ -214,8 +313,10 @@ def view_page(recipe, solids, joints, yaw, pitch, title):
         if inset:
             attrs["data-depth"] = f"{-inset:.4f}"
         ET.SubElement(root, "path", attrs)
-        kind = part.get("marks", "tb")
-        if kind == "ends":
+        kind = part.get("marks", "support")
+        if kind == "support":
+            found = support_marks(points, part.get("support", spec.get("support", 12)))
+        elif kind == "ends":
             a, b = project(joints[part["bind"][0]], view), project(joints[part["bind"][-1]], view)
             if abs(a[0] - b[0]) + abs(a[1] - b[1]) < 1e-6:
                 b = (a[0], a[1] - 1.0)
@@ -228,10 +329,10 @@ def view_page(recipe, solids, joints, yaw, pitch, title):
             e = extremes(points)
             found = {"top": e["top"], "bottom": e["bottom"]}
         marks += [(name, k, q) for k, q in found.items()]
-    g = ET.SubElement(root, "g", {"id": "outline-marks", "display": "none"})
+    g = ET.SubElement(root, "g", {"id": "outline-marks", "display": "none", "visibility": "hidden"})
     for of, k, q in marks:
         ET.SubElement(g, "circle", {"data-mark": k, "data-of": of, "cx": f"{q[0]:.5f}", "cy": f"{-q[1]:.5f}", "r": "0.004"})
-    g = ET.SubElement(root, "g", {"id": "joint-marks", "display": "none"})
+    g = ET.SubElement(root, "g", {"id": "joint-marks", "display": "none", "visibility": "hidden"})
     for name, p in joints.items():
         q = project(p, view)
         ET.SubElement(g, "circle", {"data-joint": name, "cx": f"{q[0]:.5f}", "cy": f"{-q[1]:.5f}", "r": "0.006"})

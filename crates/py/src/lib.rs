@@ -323,6 +323,9 @@ fn walk_end(start: f64, steps: usize, step: f64, stop_time: f64) -> f64 {
 
 // --- models and actors -------------------------------------------------------
 
+/// A blended outline: its first bound joint and points relative to it.
+type JointOutline = (String, Vec<(f64, f64)>);
+
 /// A character model (skeleton, parts, poses).
 #[pyclass(name = "Model", frozen)]
 pub struct PyModel {
@@ -349,6 +352,21 @@ fn angles_of(v: &Bound<'_, PyAny>) -> PyResult<Vec3> {
 
 #[pymethods]
 impl PyModel {
+    /// A part's outline at rest seen at (yaw, pitch) degrees, as the engine
+    /// blends it from its drawn views: (first bound joint, points relative to
+    /// that joint on screen), or None where the part is absent.
+    fn outline(&self, part: &str, yaw: f64, pitch: f64) -> PyResult<Option<JointOutline>> {
+        let d = self.model.drawing.as_ref().ok_or_else(|| PyValueError::new_err("the model has no drawing"))?;
+        let i = d.part(part).ok_or_else(|| PyKeyError::new_err(format!("no drawn part '{part}'")))?;
+        let mavian_rig::DrawKind::Contour { bind, .. } = &d.parts()[i].kind else {
+            return Err(PyValueError::new_err(format!("'{part}' has no outline")));
+        };
+        let joint = self.model.rig.joints()[bind[0]].name.clone();
+        Ok(d.shape(i, yaw, pitch, &std::collections::BTreeMap::new(), None).map(|s| {
+            let origin = s.bones.first().copied().unwrap_or((0.0, 0.0));
+            (joint, s.points.iter().map(|p| (p.0 - origin.0, p.1 - origin.1)).collect())
+        }))
+    }
     #[new]
     #[pyo3(signature=(name, joints, parts=None, *, root=None, drawing=None, feet=None))]
     fn new(py:Python<'_>,name:&str,joints:Vec<Py<PyJoint>>,parts:Option<Vec<Py<PyMeshPart>>>,root:Option<&str>,drawing:Option<&Bound<'_,PyDrawing>>,feet:Option<Vec<(String,String,String,f64)>>)->PyResult<Self> {
@@ -1538,13 +1556,47 @@ fn mavian(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Run a shot file and return its shots: `shot` as "base" plus `variants`.
-pub fn load_file(path: &Path) -> Result<Vec<(String, Shot)>, String> {
-    static INIT: Once = Once::new();
+static INIT: Once = Once::new();
+
+fn init() {
     INIT.call_once(|| {
         pyo3::append_to_inittab!(mavian);
         Python::initialize();
     });
+}
+
+/// Run a Python script with the mavian module available (tools that inspect
+/// models); `args` become sys.argv[1:].
+pub fn run_script(path: &Path, args: &[String]) -> Result<(), String> {
+    init();
+    let code = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Python::attach(|py| {
+        let run = || -> PyResult<()> {
+            let sys = py.import("sys")?;
+            let dir = path.parent().and_then(|d| d.to_str()).filter(|d| !d.is_empty()).unwrap_or(".");
+            sys.getattr("path")?.call_method1("insert", (0, dir))?;
+            let mut argv = vec![path.to_string_lossy().into_owned()];
+            argv.extend(args.iter().cloned());
+            sys.setattr("argv", argv)?;
+            let globals = PyDict::new(py);
+            globals.set_item("__name__", "__main__")?;
+            globals.set_item("__file__", path.to_string_lossy().as_ref())?;
+            globals.set_item("__builtins__", py.import("builtins")?)?;
+            let src = CString::new(code.as_str()).map_err(|_| PyValueError::new_err("NUL byte in the script"))?;
+            let file = CString::new(path.to_string_lossy().as_ref()).unwrap_or_default();
+            pyo3::types::PyCode::compile(py, &src, &file, pyo3::types::code::PyCodeInput::File)?.run(Some(&globals), None)?;
+            Ok(())
+        };
+        run().map_err(|e| {
+            let tb = e.traceback(py).and_then(|t| t.format().ok()).unwrap_or_default();
+            format!("{tb}{e}")
+        })
+    })
+}
+
+/// Run a shot file and return its shots: `shot` as "base" plus `variants`.
+pub fn load_file(path: &Path) -> Result<Vec<(String, Shot)>, String> {
+    init();
     let code = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("shot").to_string();
     Python::attach(|py| {
