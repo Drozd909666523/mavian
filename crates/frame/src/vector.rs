@@ -448,6 +448,7 @@ pub(super) fn draw(
                         .map(|p| (origin.x + (right.0 * p.0 + up.0 * p.1) * xs, origin.y + (right.1 * p.0 + up.1 * p.1) * xs))
                         .collect()
                 };
+                let shift = if part.style.anchor_depth { shift + shape.lift * scale } else { shift };
                 let depth = |p: Point2| layer_depth(p) - shift;
                 if anchors.iter().chain(layer_anchors).any(|a| a.depth - shift <= f.cam.near) {
                     continue;

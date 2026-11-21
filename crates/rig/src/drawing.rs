@@ -195,10 +195,15 @@ pub struct DrawStyle {
     pub grip: bool,
     /// Ribbons only: straighten a strongly foreshortened chain.
     pub foreshorten: f64,
+    /// A single-joint part with a 3D anchor sorts against the other parts of
+    /// its layer by the anchor's depth, not by draw order alone: an ear turning
+    /// behind the head goes behind the face, a face turning away goes under
+    /// the hair. Off by default: hand-drawn pages are ordered by the artist.
+    pub anchor_depth: bool,
 }
 impl Default for DrawStyle {
     fn default() -> Self {
-        Self { fill: Some(Paint::Paper), line: 0.6, depth: 0.0, layer: None, clip: None, root: None, grip: false, foreshorten: 0.0 }
+        Self { fill: Some(Paint::Paper), line: 0.6, depth: 0.0, layer: None, clip: None, root: None, grip: false, foreshorten: 0.0, anchor_depth: false }
     }
 }
 #[derive(Clone, Debug)]
@@ -275,6 +280,9 @@ pub struct Shape<'a> {
     /// A chain between drawn views: each view's (weight, points, bones), to
     /// skin one by one before blending (empty: use points and bones).
     pub keyed: Vec<(f64, Vec<Point2>, Vec<Point2>)>,
+    /// How far the part's 3D anchor sits towards the camera from its joint,
+    /// metres at actor scale 1 (0 without an anchor); see DrawStyle::anchor_depth.
+    pub lift: f64,
 }
 impl Shape<'_> {
     /// The outline skinned onto projected joints (see 'skin').
@@ -429,7 +437,11 @@ impl Prepared {
                 p.0 = c.0 + (p.0 - c.0) * squash;
             }
         }
+        let mut lift = 0.0;
         if let Some(a) = self.anchor {
+            let (sa, ca) = m::sin_cos(yaw.to_radians());
+            let (sp, cp) = m::sin_cos(pitch.to_radians());
+            lift = a[0] * sa * cp + a[1] * sp + a[2] * ca * cp;
             // Drawn views stay exactly as drawn: the anchor only bends the
             // straight path that linear blending takes between them into the
             // point's true projection. (Moving the centroid onto the anchor
@@ -459,7 +471,7 @@ impl Prepared {
                 }
             }
         }
-        Some(Shape { points, closed: self.closed, bones, order: key.order, over: &key.over, keyed })
+        Some(Shape { points, closed: self.closed, bones, order: key.order, over: &key.over, keyed, lift })
     }
 }
 

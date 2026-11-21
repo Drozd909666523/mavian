@@ -278,7 +278,9 @@
         "fill": "#f0c9a6",
         "group": "face",
         "order": 0,
-        "pixels": 5000
+        "pixels": 5000,
+        "inset": 0.08,
+        "anchor_depth": true
       },
       "face": {
         "bind": [
@@ -300,7 +302,8 @@
         ],
         "order": 2,
         "root": "head",
-        "pixels": 5000
+        "pixels": 5000,
+        "anchor_depth": true
       },
       "ear_l": {
         "bind": [
@@ -314,7 +317,8 @@
         "min_pixels": 20,
         "ignore": [
           "face"
-        ]
+        ],
+        "anchor_depth": true
       },
       "ear_r": {
         "bind": [
@@ -328,7 +332,8 @@
         "min_pixels": 20,
         "ignore": [
           "face"
-        ]
+        ],
+        "anchor_depth": true
       },
       "mouth": {
         "bind": [
@@ -343,7 +348,8 @@
         "support": 4,
         "ignore": [
           "face"
-        ]
+        ],
+        "anchor_depth": true
       },
       "eye_l": {
         "bind": [
@@ -359,7 +365,8 @@
           "face"
         ],
         "min_pixels": 20,
-        "support": 4
+        "support": 4,
+        "anchor_depth": true
       },
       "eye_r": {
         "bind": [
@@ -375,7 +382,8 @@
           "face"
         ],
         "min_pixels": 20,
-        "support": 4
+        "support": 4,
+        "anchor_depth": true
       },
       "iris_l": {
         "bind": [
@@ -392,7 +400,8 @@
           "face"
         ],
         "min_pixels": 8,
-        "support": 4
+        "support": 4,
+        "anchor_depth": true
       },
       "iris_r": {
         "bind": [
@@ -409,7 +418,8 @@
           "face"
         ],
         "min_pixels": 8,
-        "support": 4
+        "support": 4,
+        "anchor_depth": true
       },
       "brow_l": {
         "bind": [
@@ -424,7 +434,8 @@
         "support": 4,
         "ignore": [
           "face"
-        ]
+        ],
+        "anchor_depth": true
       },
       "brow_r": {
         "bind": [
@@ -439,7 +450,8 @@
         "support": 4,
         "ignore": [
           "face"
-        ]
+        ],
+        "anchor_depth": true
       },
       "hair": {
         "bind": [
@@ -450,7 +462,8 @@
         "mode": "full",
         "order": 1,
         "line": 0.5,
-        "close": 0.025
+        "close": 0.025,
+        "anchor_depth": true
       }
     },
     "support": 12

@@ -338,6 +338,8 @@ def view_page(recipe, solids, joints, yaw, pitch, title):
         for key in ("layer", "clip", "root"):
             if part.get(key):
                 attrs["data-" + key] = part[key]
+        if part.get("anchor_depth"):
+            attrs["data-anchor-depth"] = "true"
         layer = part.get("layer") or part["bind"][0].removesuffix("_l").removesuffix("_r")
         inset = part.get("inset", INSETS.get(layer, 0.0))
         if inset:

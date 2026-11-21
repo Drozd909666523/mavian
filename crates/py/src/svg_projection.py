@@ -341,6 +341,10 @@ def load(filename):
                 if node.get("data-grip") not in ("true", "false"):
                     raise ValueError(f"{name}: data-grip must be true or false")
                 options["grip"] = node.get("data-grip") == "true"
+            if node.get("data-anchor-depth") is not None:
+                if node.get("data-anchor-depth") not in ("true", "false"):
+                    raise ValueError(f"{name}: data-anchor-depth must be true or false")
+                options["anchor_depth"] = node.get("data-anchor-depth") == "true"
             for attribute in ("layer", "view"):
                 if attribute in labels:
                     options[attribute] = labels[attribute]
@@ -403,6 +407,8 @@ def write(filename, joints, parts, over):
             attributes["data-fill"] = token
         if part["grip"]:
             attributes["data-grip"] = "true"
+        if part.get("anchor_depth"):
+            attributes["data-anchor-depth"] = "true"
         for key in ("layer", "root", "clip", "view"):
             if part[key] is not None:
                 attributes["data-"+key] = part[key]
