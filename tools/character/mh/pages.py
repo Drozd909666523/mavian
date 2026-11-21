@@ -12,7 +12,9 @@ Each page is an orthographic view. A part is drawn one of two ways:
 - "against": a list of parts from other groups that trim it where they are
   nearer (the skin of the neck under a collar).
 "solid" draws a part from another part's solids: the whole head under the hair
-and, over the hair, the face where the skin shows.
+and, over the hair, the face where the skin shows. "close" (metres) fills
+notches in a part's outline, such as the hair's cut around an ear drawn as
+its own part: a notch has no counterpart between views and only slides.
 Pure Python with numpy and Pillow.
 """
 import json
@@ -193,10 +195,34 @@ def shapes_in(recipe, solids, view):
                     continue
                 if part.get("ignore"):
                     owner = None
+            if part.get("close"):
+                mask = closing(mask, int(round(part["close"] * raster.px)))
             outline = contour(mask, raster, eps)
             if outline:
                 shapes[name] = outline
     return shapes
+
+
+def closing(mask, radius):
+    """Morphological closing with an octagonal kernel: fills notches narrower
+    than 2 * radius (the hair cut around an ear, drawn as its own part)."""
+    if radius < 1:
+        return mask
+    pad = 2 * radius + 2
+    m = np.pad(mask, pad)
+
+    def step(m, k, grow):
+        shifts = ((1, 0), (-1, 0), (0, 1), (0, -1)) if k % 2 == 0 else [(dj, di) for dj in (-1, 0, 1) for di in (-1, 0, 1)]
+        n = m.copy()
+        for dj, di in shifts:
+            moved = np.roll(np.roll(m, dj, 0), di, 1)
+            n = n | moved if grow else n & moved
+        return n
+    for k in range(radius):
+        m = step(m, k, True)
+    for k in range(radius):
+        m = step(m, k, False)
+    return m[pad:-pad, pad:-pad]
 
 
 def support_marks(points, count):

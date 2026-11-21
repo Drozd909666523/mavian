@@ -1,6 +1,6 @@
 """Compare a model's blended views with the true views of its source solids.
 
-    mavian py tools/character/mh/compare.py tools/character/mh/ren.json [--model MODEL_8] [--pitch] [--tag name]
+    mavian py tools/character/mh/compare.py tools/character/mh/ren.json [--model MODEL_8] [--pitch] [--tag name] [--parts a,b]
     mavian py tools/character/mh/compare.py --summary out/characters/ren/compare-name.csv
     mavian py tools/character/mh/compare.py tools/character/mh/ren.json --draw 22.5[,pitch]   # overlay picture
 
@@ -109,6 +109,9 @@ def main():
         sys.stdout.flush()
         return
     parts = [p for p in model.drawing_parts if "@" not in p]
+    if "--parts" in args:
+        wanted = args[args.index("--parts") + 1].split(",")
+        parts = [p for p in parts if p in wanted]
     pitches = (-30, 0, 30) if "--pitch" in args else (0,)
     rows = []
     for pitch in pitches:

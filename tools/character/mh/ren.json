@@ -36,7 +36,8 @@
   "parts": {
     "body": {
       "groups": {
-        "lips": "mouth"
+        "lips": "mouth",
+        "ears": "ear_{s}"
       },
       "map": {
         "arm_l": "arm_l",
@@ -145,9 +146,7 @@
     "parts": {
       "shoe_l": {
         "bind": [
-          "knee_l",
-          "foot_l",
-          "toe_l"
+          "foot_l"
         ],
         "fill": "#2f3a58",
         "layer": "foot_l",
@@ -155,9 +154,7 @@
       },
       "shoe_r": {
         "bind": [
-          "knee_r",
-          "foot_r",
-          "toe_r"
+          "foot_r"
         ],
         "fill": "#2f3a58",
         "layer": "foot_r",
@@ -305,6 +302,34 @@
         "root": "head",
         "pixels": 5000
       },
+      "ear_l": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#f0c9a6",
+        "group": "face",
+        "mode": "visible",
+        "order": 2.5,
+        "line": 0.5,
+        "min_pixels": 20,
+        "ignore": [
+          "face"
+        ]
+      },
+      "ear_r": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#f0c9a6",
+        "group": "face",
+        "mode": "visible",
+        "order": 2.5,
+        "line": 0.5,
+        "min_pixels": 20,
+        "ignore": [
+          "face"
+        ]
+      },
       "mouth": {
         "bind": [
           "head"
@@ -424,7 +449,8 @@
         "group": "face",
         "mode": "full",
         "order": 1,
-        "line": 0.5
+        "line": 0.5,
+        "close": 0.025
       }
     },
     "support": 12
