@@ -35,8 +35,9 @@ QUARTERS = {45: "right_front", -45: "left_front", 135: "right_back", -135: "left
 INSETS = {"head": 0.0, "neck": 0.035, "torso": 0.012, "pelvis": 0.012, "arm": 0.02, "hand": 0.035, "leg": 0.04, "foot": 0.06}
 
 
-def load(recipe):
-    data = np.load(ROOT / "out" / "characters" / recipe["name"] / "solids.npz")
+def load(recipe, pose=None):
+    """Part solids and joints at rest, or in a pose exported with export.py --poses."""
+    data = np.load(ROOT / "out" / "characters" / recipe["name"] / (f"solids-{pose}.npz" if pose else "solids.npz"))
     solids = {k[5:]: data[k].astype(np.float64) for k in data.files if k.startswith("part:")}
     return solids, json.loads(str(data["joints"]))
 

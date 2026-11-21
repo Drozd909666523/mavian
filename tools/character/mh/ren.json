@@ -472,5 +472,13 @@
     "curl": 25,
     "twist": 40
   },
-  "elbow_bend": 12
+  "elbow_bend": 12,
+  "check_poses": [
+    "relaxed",
+    "wave",
+    "guard",
+    "crouch",
+    "look",
+    "bow"
+  ]
 }

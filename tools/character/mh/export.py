@@ -2,13 +2,15 @@
 
 Runs inside Blender with the MPFB extension and the CC0 MakeHuman system assets:
 
-    blender --background --python tools/character/mh/export.py -- tools/character/mh/ren.json
+    blender --background --python tools/character/mh/export.py -- tools/character/mh/ren.json [--poses poses.json]
 
 Builds the character from its recipe (body, clothes, hair, eyes), lowers the arms
 to the page rest pose, then writes every page part as world triangles in the
 engine's frame (x: the character's left, y: up, z: front, metres) together with
 the joint positions: out/characters/<name>/solids.npz. tools/character/mh/pages.py
-turns that into drawn pages.
+turns that into drawn pages. With --poses (written by poses.py from the
+engine's model) it also writes solids-<pose>.npz with the skeleton in each pose,
+the reference for checking the engine's posed drawings.
 """
 import json
 import os
@@ -17,7 +19,7 @@ from math import atan2, degrees, radians
 
 import bpy
 import numpy as np
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 from bl_ext.blender_org.mpfb.services.humanservice import HumanService
 from bl_ext.blender_org.mpfb.services.locationservice import LocationService
@@ -232,6 +234,35 @@ def components(tris, chosen):
     return sorted((np.array(g) for g in groups.values()), key=len, reverse=True)
 
 
+def follow(name):
+    """The engine joint whose rigid motion a MakeHuman bone follows when the
+    skeleton takes an engine pose (the segment the bone lies on)."""
+    side = "_l" if name.endswith(".L") else "_r" if name.endswith(".R") else ""
+    base = name[:-2] if side else name
+    if base in ("root", "pelvis", "spine05", "spine04"):
+        return "pelvis"
+    if base in ("spine03", "spine02"):
+        return "spine"
+    if base.startswith(("spine", "breast", "clavicle", "shoulder")):
+        return "chest"
+    return bone_segment(name)
+
+
+def ordered(rig):
+    """Pose bones, parents before children."""
+    out, seen = [], set()
+
+    def visit(pb):
+        if pb.name not in seen:
+            if pb.parent:
+                visit(pb.parent)
+            seen.add(pb.name)
+            out.append(pb)
+    for pb in rig.pose.bones:
+        visit(pb)
+    return out
+
+
 def fraction(seg, joints):
     """Per vertex: the share of its weight on the given engine joints."""
     out = np.zeros(len(seg))
@@ -277,108 +308,135 @@ def main():
     lower_arms(rig, recipe.get("arm_angle", 22.0))
     straighten_forearms(rig, recipe.get("elbow_bend", 12.0))
     joint_pos = joints(rig)
-    parts = {}
+    def collect():
+        parts = {}
 
-    def put(name, coords):
-        if len(coords):
-            parts.setdefault(name, []).append(coords[:, :, [0, 2, 1]] * np.array([1.0, 1.0, -1.0]))
+        def put(name, coords):
+            if len(coords):
+                parts.setdefault(name, []).append(coords[:, :, [0, 2, 1]] * np.array([1.0, 1.0, -1.0]))
 
-    def put_tris(name, co, tris):
-        put(name, co[tris])
+        def put_tris(name, co, tris):
+            put(name, co[tris])
 
-    for source, rule in recipe["parts"].items():
-        obj = body if source == "body" else assets[source]
-        co, tris, loops, uv = triangles(obj)
-        alive = kept(obj)[tris].all(axis=1)
-        seg = segments(obj, rig)
-        tri_seg = []
-        for t in tris:
-            total = {}
-            for i in t:
-                for k, w in seg[i].items():
-                    total[k] = total.get(k, 0.0) + w
-            tri_seg.append(max(total, key=total.get) if total else "head")
-        # garments of one mesh told apart by their texture colour
-        garment = [""] * len(tris)
-        if "colours" in rule:
-            img = texture(obj)
-            refs = {g: np.array([int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)]) for g, c in rule["colours"].items()}
-            h, w = img.shape[:2]
+        for source, rule in recipe["parts"].items():
+            obj = body if source == "body" else assets[source]
+            co, tris, loops, uv = triangles(obj)
+            alive = kept(obj)[tris].all(axis=1)
+            seg = segments(obj, rig)
+            tri_seg = []
+            for t in tris:
+                total = {}
+                for i in t:
+                    for k, w in seg[i].items():
+                        total[k] = total.get(k, 0.0) + w
+                tri_seg.append(max(total, key=total.get) if total else "head")
+            # garments of one mesh told apart by their texture colour
+            garment = [""] * len(tris)
+            if "colours" in rule:
+                img = texture(obj)
+                refs = {g: np.array([int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)]) for g, c in rule["colours"].items()}
+                h, w = img.shape[:2]
+                for k in range(len(tris)):
+                    u, v = uv[loops[k]].mean(axis=0)
+                    c = img[min(int(v * h), h - 1), min(int(u * w), w - 1)]
+                    garment[k] = min(refs, key=lambda g: float(((refs[g] - c) ** 2).sum()))
+            groups = {g: group_members(obj, g)[tris].all(axis=1) for g in rule.get("groups", {})}
+            x = co[tris].mean(axis=1)[:, 0]
+            names = []
             for k in range(len(tris)):
-                u, v = uv[loops[k]].mean(axis=0)
-                c = img[min(int(v * h), h - 1), min(int(u * w), w - 1)]
-                garment[k] = min(refs, key=lambda g: float(((refs[g] - c) ** 2).sum()))
-        groups = {g: group_members(obj, g)[tris].all(axis=1) for g in rule.get("groups", {})}
-        x = co[tris].mean(axis=1)[:, 0]
-        names = []
-        for k in range(len(tris)):
-            name = None
-            if alive[k]:
-                for g, target in rule.get("groups", {}).items():
-                    if groups[g][k]:
-                        name = target
-                        break
-                if name is None:
-                    prefix = garment[k] + ":" if garment[k] else ""
-                    name = rule["map"].get(prefix + tri_seg[k], rule["map"].get(prefix + "*"))
-                if name and "{s}" in name:
-                    name = name.replace("{s}", "l" if x[k] > 0 else "r")
-            names.append(name)
-        selected = {}
-        for name in sorted({n for n in names if n}):
-            chosen = [k for k, n in enumerate(names) if n == name]
-            # stray triangles (texture seams, weight noise): keep the big pieces only
-            pieces = components(tris, chosen)
-            big = [p for p in pieces if len(p) >= max(8, 0.03 * len(chosen))] or pieces
-            selected[name] = tris[np.concatenate(big)]
-            print("part", name, "from", source, len(chosen), "triangles,", len(pieces), "pieces,", len(big), "kept")
-        # smooth cuts along the skin weights: a sleeve off the shirt, a hand off the arm
-        for split in rule.get("splits", []):
+                name = None
+                if alive[k]:
+                    for g, target in rule.get("groups", {}).items():
+                        if groups[g][k]:
+                            name = target
+                            break
+                    if name is None:
+                        prefix = garment[k] + ":" if garment[k] else ""
+                        name = rule["map"].get(prefix + tri_seg[k], rule["map"].get(prefix + "*"))
+                    if name and "{s}" in name:
+                        name = name.replace("{s}", "l" if x[k] > 0 else "r")
+                names.append(name)
+            selected = {}
+            for name in sorted({n for n in names if n}):
+                chosen = [k for k, n in enumerate(names) if n == name]
+                # stray triangles (texture seams, weight noise): keep the big pieces only
+                pieces = components(tris, chosen)
+                big = [p for p in pieces if len(p) >= max(8, 0.03 * len(chosen))] or pieces
+                selected[name] = tris[np.concatenate(big)]
+                print("part", name, "from", source, len(chosen), "triangles,", len(pieces), "pieces,", len(big), "kept")
+            # smooth cuts along the skin weights: a sleeve off the shirt, a hand off the arm
+            for split in rule.get("splits", []):
+                for s in ("l", "r"):
+                    source_name = split["from"].replace("{s}", s)
+                    if source_name not in selected:
+                        continue
+                    f = fraction(seg, [j + "_" + s if j not in ("pelvis", "spine", "chest", "neck", "head") else j for j in split["joints"]])
+                    part_tris = selected[source_name]
+                    if "{s}" not in split["from"]:
+                        side = (co[part_tris].mean(axis=1)[:, 0] > 0) == (s == "l")
+                        rest, part_tris = part_tris[~side], part_tris[side]
+                    else:
+                        rest = part_tris[:0]
+                    overlap = split.get("overlap", 0.1)
+                    cut = clip(co, part_tris, f, 0.5 - overlap / 2, True)
+                    kept_part = clip(co, part_tris, f, 0.5 + overlap / 2, False)
+                    if split.get("part"):
+                        put(split["part"].replace("{s}", s), cut)
+                    selected[source_name] = rest
+                    put(source_name, kept_part)
+                    print("split", split.get("part"), "off", source_name, len(cut), "/", len(kept_part))
+            for name, part_tris in selected.items():
+                put_tris(name, co, part_tris)
+
+        # eyes: the eyeball, and its iris as a cap facing front
+        if "eyes" in recipe:
+            obj = assets[recipe["eyes"]["asset"]]
+            co, tris, loops, uv = triangles(obj)
+            cosine = np.cos(np.radians(recipe["eyes"].get("iris_degrees", 30.0)))
+            centres = co[tris].mean(axis=1)
             for s in ("l", "r"):
-                source_name = split["from"].replace("{s}", s)
-                if source_name not in selected:
-                    continue
-                f = fraction(seg, [j + "_" + s if j not in ("pelvis", "spine", "chest", "neck", "head") else j for j in split["joints"]])
-                part_tris = selected[source_name]
-                if "{s}" not in split["from"]:
-                    side = (co[part_tris].mean(axis=1)[:, 0] > 0) == (s == "l")
-                    rest, part_tris = part_tris[~side], part_tris[side]
-                else:
-                    rest = part_tris[:0]
-                overlap = split.get("overlap", 0.1)
-                cut = clip(co, part_tris, f, 0.5 - overlap / 2, True)
-                kept_part = clip(co, part_tris, f, 0.5 + overlap / 2, False)
-                if split.get("part"):
-                    put(split["part"].replace("{s}", s), cut)
-                selected[source_name] = rest
-                put(source_name, kept_part)
-                print("split", split.get("part"), "off", source_name, len(cut), "/", len(kept_part))
-        for name, part_tris in selected.items():
-            put_tris(name, co, part_tris)
+                side = centres[:, 0] > 0 if s == "l" else centres[:, 0] <= 0
+                c = co[tris[side]].reshape(-1, 3).mean(axis=0)
+                d = centres - c
+                d /= np.linalg.norm(d, axis=1, keepdims=True)
+                iris = side & (d @ np.array([0.0, -1.0, 0.0]) > cosine)
+                put_tris(f"eye_{s}", co, tris[side])
+                put_tris(f"iris_{s}", co, tris[iris])
+                print("part", f"eye_{s}", int(side.sum()), "iris", int(iris.sum()))
+        return parts
 
-    # eyes: the eyeball, and its iris as a cap facing front
-    if "eyes" in recipe:
-        obj = assets[recipe["eyes"]["asset"]]
-        co, tris, loops, uv = triangles(obj)
-        cosine = np.cos(np.radians(recipe["eyes"].get("iris_degrees", 30.0)))
-        centres = co[tris].mean(axis=1)
-        for s in ("l", "r"):
-            side = centres[:, 0] > 0 if s == "l" else centres[:, 0] <= 0
-            c = co[tris[side]].reshape(-1, 3).mean(axis=0)
-            d = centres - c
-            d /= np.linalg.norm(d, axis=1, keepdims=True)
-            iris = side & (d @ np.array([0.0, -1.0, 0.0]) > cosine)
-            put_tris(f"eye_{s}", co, tris[side])
-            put_tris(f"iris_{s}", co, tris[iris])
-            print("part", f"eye_{s}", int(side.sum()), "iris", int(iris.sum()))
+    def write(name, parts, joint_pos):
+        out = os.path.join(ROOT, "out", "characters", recipe["name"])
+        os.makedirs(out, exist_ok=True)
+        arrays = {f"part:{k}": np.concatenate(v).astype(np.float32) for k, v in parts.items()}
+        arrays["joints"] = np.array(json.dumps(joint_pos))
+        np.savez_compressed(os.path.join(out, name), **arrays)
+        print("wrote", os.path.join(out, name))
 
+    write("solids.npz", collect(), joint_pos)
     out = os.path.join(ROOT, "out", "characters", recipe["name"])
-    os.makedirs(out, exist_ok=True)
-    arrays = {f"part:{k}": np.concatenate(v).astype(np.float32) for k, v in parts.items()}
-    arrays["joints"] = np.array(json.dumps(joint_pos))
-    np.savez_compressed(os.path.join(out, "solids.npz"), **arrays)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, "character.blend"))
-    print("wrote", os.path.join(out, "solids.npz"))
+    # the engine's poses (tools/character/mh/poses.py writes them): every bone
+    # follows the rigid motion of the engine joint whose segment it lies on
+    if "--poses" in sys.argv:
+        with open(sys.argv[sys.argv.index("--poses") + 1]) as f:
+            poses = json.load(f)
+        rest = {pb.name: pb.matrix.copy() for pb in rig.pose.bones}
+        world = rig.matrix_world.copy()
+        to_arm = world.inverted()
+        c = Matrix(((1, 0, 0), (0, 0, -1), (0, 1, 0)))   # engine (x, y, z) -> Blender (x, -z, y)
+        for name, frames in poses.items():
+            for pb in ordered(rig):
+                f = frames[follow(pb.name)]
+                d = (c @ Matrix(f["delta"]) @ c.transposed()).to_4x4()
+                p_rest = to_arm @ (c @ Vector(f["rest"]))
+                p_pose = to_arm @ (c @ Vector(f["pose"]))
+                pb.matrix = Matrix.Translation(p_pose) @ d @ Matrix.Translation(-p_rest) @ rest[pb.name]
+                bpy.context.view_layer.update()
+            write(f"solids-{name}.npz", collect(), {j: f["pose"] for j, f in frames.items()})
+        for pb in ordered(rig):
+            pb.matrix = rest[pb.name]
+            bpy.context.view_layer.update()
 
 
 main()

@@ -325,6 +325,8 @@ fn walk_end(start: f64, steps: usize, step: f64, stop_time: f64) -> f64 {
 
 /// A blended outline: its first bound joint and points relative to it.
 type JointOutline = (String, Vec<(f64, f64)>);
+/// A joint's position and world rotation rows.
+type JointFrame = ((f64, f64, f64), [[f64; 3]; 3]);
 
 /// A character model (skeleton, parts, poses).
 #[pyclass(name = "Model", frozen)]
@@ -399,6 +401,15 @@ impl PyModel {
     #[pyo3(signature=(name, parents, projections, *, feet=None, tolerance=0.02, overlays=None, shadow=0.0))]
     fn from_projections(name:&str,parents:&Bound<'_,PyDict>,projections:&Bound<'_,PyDict>,feet:Option<Vec<(String,String,String)>>,tolerance:f64,overlays:Option<&Bound<'_,PyDrawing>>,shadow:f64)->PyResult<Self> {
         projection::from_projections(name,parents,projections,feet.unwrap_or_default(),tolerance,overlays,shadow)
+    }
+    /// Every joint's position and world rotation (rows of a 3x3 matrix) in a
+    /// pose at actor scale 1, unplaced: for tools that pose the same skeleton
+    /// elsewhere (Blender) to build reference views.
+    #[pyo3(signature=(pose=None))]
+    fn joint_frames(&self, pose: Option<&str>) -> PyResult<std::collections::BTreeMap<String, JointFrame>> {
+        let p = self.model.pose(pose.unwrap_or(&self.model.rest)).map_err(|e| PyValueError::new_err(e.0))?;
+        let (points, rots) = self.model.rig.fk(p, 0.0, 1.0);
+        Ok(self.model.rig.joints().iter().zip(points).zip(rots).map(|((j, p), r)| (j.name.clone(), ((p.x, p.y, p.z), r.0))).collect())
     }
     #[pyo3(signature=(view, *, pose=None))]
     fn projection_joints(&self,view:&Bound<'_,PyAny>,pose:Option<&str>)->PyResult<std::collections::BTreeMap<String,(f64,f64)>> {

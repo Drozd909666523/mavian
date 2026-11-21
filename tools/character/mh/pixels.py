@@ -1,7 +1,7 @@
 """Compare what is seen: per pixel, which part shows in the engine's frame and
 in the true view.
 
-    mavian py tools/character/mh/pixels.py tools/character/mh/ren.json [--model MODEL_8] [--tag name] [--step 7.5]
+    mavian py tools/character/mh/pixels.py tools/character/mh/ren.json [--model MODEL_8] [--tag name] [--step 7.5] [--pose name]
 
 Renders the model turning on the spot through the engine's debug layer of part
 ids, seen from 25 m (nearly orthographic, 800 px per metre), and paints the
@@ -10,7 +10,10 @@ true pages of the same views in their drawing order. Per view:
 - agreement: of the pixels where either shows the character, the share where
   the same colour shows (parts of one fill, such as the jeans' waist and a leg,
   look alike); also by part. Edge pixels of the anti-aliased frame are left out;
-and per part the IoU of the region where it shows. Writes
+and per part the IoU of the region where it shows. With --pose the model takes
+one of its poses and the truth comes from solids-<pose>.npz (export.py --poses);
+the engine stands the posed figure on the ground, so the truth is shifted to
+the engine's silhouette first (the shift is reported). Writes
 out/characters/<name>/pixels[-tag].csv and, for every 45 degrees, a picture
 pixels[-tag]/yaw<yaw>.png: truth | engine | colour mismatches in red.
 """
@@ -76,7 +79,9 @@ def main():
     model_name = args[args.index("--model") + 1] if "--model" in args else "MODEL"
     tag = args[args.index("--tag") + 1] if "--tag" in args else ""
     step = float(args[args.index("--step") + 1]) if "--step" in args else 7.5
+    pose = args[args.index("--pose") + 1] if "--pose" in args else None
     out = ROOT / "out" / "characters" / recipe["name"]
+    tag = "-".join(x for x in (tag, pose) if x)
     pics = out / (f"pixels-{tag}" if tag else "pixels")
     pics.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(ROOT / "assets"))
@@ -86,28 +91,36 @@ def main():
     # the engine's frames: frame k faces k * step, seen as page yaw -k * step
     shot = pics / "turn.py"
     fov = 2 * math.degrees(math.atan(H / PX / 2 / DISTANCE))
+    posed = f", poses=keys({{0: {pose!r}, {count}: {pose!r}}})" if pose else ""
     shot.write_text(
         "import sys\n"
         f"sys.path.insert(0, {str(ROOT / 'assets')!r})\n"
         f"from {recipe['name']} import {model_name} as MODEL\n"
         "from mavian import Actor, Ground, Shot, Style, Watch, keys\n"
-        f"hero = Actor(MODEL, facing=keys({{0: 0, {count}: 360}}, ease='linear'))\n"
+        f"hero = Actor(MODEL, facing=keys({{0: 0, {count}: 360}}, ease='linear'){posed})\n"
         f"shot = Shot(actors=[hero], camera=Watch(pos=(0, {CENTRE_Y}, {DISTANCE}), target=(0, {CENTRE_Y}, 0), fov={fov!r}),"
         f" size=({W}, {H}), fps=1, length={count}, draw_on=1, ground=Ground(grid=False), style=Style(boil=0, pressure=0))\n")
     subprocess.run([str(ROOT / "target" / "release" / "mavian"), "render", str(shot),
                     "--layers", "ids", "--no-video"], check=True, stdout=subprocess.DEVNULL)
     frames = ROOT / "out" / "turn" / "png"
-    solids, joints = pages.load(recipe)
+    solids, joints = pages.load(recipe, pose)
     colours = palette(len(names))
     fills = [recipe["pages"]["parts"].get(n, {}).get("fill", n) for n in names]
     fill_of = np.array([sorted(set(fills)).index(f) for f in fills])
-    rows, part_rows = [], []
+    rows, part_rows, shifts = [], [], []
     for k in range(count):
         facing = k * step
         yaw = ((-facing + 180) % 360) - 180
         truth = truth_labels(recipe, solids, basis(yaw, 0), names)
         engine = decode(frames / f"{k:04d}.png", colours)
         known = engine != -2
+        if pose:
+            # stand the truth where the engine put the figure: match silhouette centroids
+            jt, it = np.nonzero(truth >= 0)
+            je, ie = np.nonzero(engine >= 0)
+            dj, di = int(round(je.mean() - jt.mean())), int(round(ie.mean() - it.mean()))
+            truth = np.roll(np.roll(truth, dj, 0), di, 1)
+            shifts.append((dj, di))
         fg_t, fg_e = truth >= 0, engine >= 0
         sil = (fg_t & fg_e & known).sum() / max(((fg_t | fg_e) & known).sum(), 1)
         either = (fg_t | fg_e) & known
@@ -133,7 +146,9 @@ def main():
         w = csv.writer(f)
         w.writerow(["yaw", "part", "iou", "truth_px", "engine_px"])
         w.writerows(part_rows)
-    print(f"{model_name}: silhouette IoU {np.mean([r[1] for r in rows]):.3f}, agreement by colour {np.mean([r[2] for r in rows]):.3f}, by part {np.mean([r[3] for r in rows]):.3f}")
+    if shifts:
+        print(f"truth shifted by {np.mean([s[0] for s in shifts]) / PX * 1000:.0f} mm down, {np.mean([s[1] for s in shifts]) / PX * 1000:.0f} mm right on average")
+    print(f"{model_name}{' ' + pose if pose else ''}: silhouette IoU {np.mean([r[1] for r in rows]):.3f}, agreement by colour {np.mean([r[2] for r in rows]):.3f}, by part {np.mean([r[3] for r in rows]):.3f}")
     print("per yaw: agreement by colour")
     line = [f"{r[0]:+.1f}:{r[2]:.2f}" for r in sorted(rows)]
     for i in range(0, len(line), 8):
