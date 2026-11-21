@@ -367,12 +367,23 @@ impl Prepared {
             }
         }
         if let Some(a) = self.anchor {
-            let (r, u) = view_basis(yaw, pitch);
-            let want = (a[0] * r[0] + a[1] * r[1] + a[2] * r[2], a[0] * u[0] + a[1] * u[1] + a[2] * u[2]);
-            let have = shape::centroid(&points);
+            // Drawn views stay exactly as drawn: the anchor only bends the
+            // straight path that linear blending takes between them into the
+            // point's true projection. (Moving the centroid onto the anchor
+            // instead displaced parts whose drawn centroid is no fixed point,
+            // such as hair drawn where it shows around a face.)
+            let project = |yaw: f64, pitch: f64| {
+                let (r, u) = view_basis(yaw, pitch);
+                (a[0] * r[0] + a[1] * r[1] + a[2] * r[2], a[0] * u[0] + a[1] * u[1] + a[2] * u[2])
+            };
+            let want = project(yaw, pitch);
+            let along = present.iter().fold((0.0, 0.0), |acc, (i, w)| {
+                let p = project(self.keys[*i].yaw, self.keys[*i].pitch);
+                (acc.0 + p.0 * w / total, acc.1 + p.1 * w / total)
+            });
             for p in &mut points {
-                p.0 += want.0 - have.0;
-                p.1 += want.1 - have.1;
+                p.0 += want.0 - along.0;
+                p.1 += want.1 - along.1;
             }
         }
         for (name, delta) in &self.morphs {

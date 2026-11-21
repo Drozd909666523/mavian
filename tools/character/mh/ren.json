@@ -1,0 +1,403 @@
+{
+  "name": "ren",
+  "macro": {
+    "gender": 1,
+    "age": 0.5,
+    "muscle": 0.55,
+    "weight": 0.45
+  },
+  "arm_angle": 22,
+  "assets": [
+    [
+      "Clothes",
+      "male_casualsuit06"
+    ],
+    [
+      "Clothes",
+      "shoes06"
+    ],
+    [
+      "Hair",
+      "short02"
+    ],
+    [
+      "Eyebrows",
+      "eyebrow001"
+    ],
+    [
+      "Eyes",
+      "high-poly"
+    ]
+  ],
+  "eyes": {
+    "asset": "high-poly",
+    "iris_degrees": 32
+  },
+  "parts": {
+    "body": {
+      "groups": {
+        "lips": "mouth"
+      },
+      "map": {
+        "arm_l": "arm_l",
+        "arm_r": "arm_r",
+        "elbow_l": "arm_l",
+        "elbow_r": "arm_r",
+        "hand_l": "arm_l",
+        "hand_r": "arm_r",
+        "leg_l": null,
+        "leg_r": null,
+        "knee_l": null,
+        "knee_r": null,
+        "foot_l": null,
+        "foot_r": null,
+        "toe_l": null,
+        "toe_r": null,
+        "*": "head"
+      },
+      "splits": [
+        {
+          "part": "hand_{s}",
+          "from": "arm_{s}",
+          "joints": [
+            "hand"
+          ],
+          "overlap": 0.06
+        },
+        {
+          "part": "neck",
+          "from": "head",
+          "joints": [
+            "neck",
+            "chest",
+            "spine",
+            "pelvis"
+          ],
+          "overlap": 0.06
+        }
+      ]
+    },
+    "male_casualsuit06": {
+      "colours": {
+        "tee": "#e6e4de",
+        "jeans": "#3d5578"
+      },
+      "map": {
+        "tee:*": "tee",
+        "jeans:*": "hips"
+      },
+      "splits": [
+        {
+          "part": "sleeve_{s}",
+          "from": "tee",
+          "joints": [
+            "arm",
+            "elbow",
+            "hand"
+          ],
+          "overlap": 0.1
+        },
+        {
+          "part": "leg_{s}",
+          "from": "hips",
+          "joints": [
+            "leg",
+            "knee",
+            "foot",
+            "toe"
+          ],
+          "overlap": 0.1
+        }
+      ]
+    },
+    "shoes06": {
+      "map": {
+        "*": "shoe_{s}"
+      },
+      "splits": [
+        {
+          "part": null,
+          "from": "shoe_{s}",
+          "joints": [
+            "knee"
+          ],
+          "overlap": 0
+        }
+      ]
+    },
+    "short02": {
+      "map": {
+        "*": "hair"
+      }
+    },
+    "eyebrow001": {
+      "map": {
+        "*": "brow_{s}"
+      }
+    }
+  },
+  "title": "Ren",
+  "pages": {
+    "line_width": 0.008,
+    "ink": "#2b2a33",
+    "pixels_per_metre": 2500,
+    "simplify": 0.0006,
+    "parts": {
+      "shoe_l": {
+        "bind": [
+          "knee_l",
+          "foot_l",
+          "toe_l"
+        ],
+        "fill": "#2f3a58",
+        "layer": "foot_l",
+        "marks": "ends",
+        "line": 0.5
+      },
+      "shoe_r": {
+        "bind": [
+          "knee_r",
+          "foot_r",
+          "toe_r"
+        ],
+        "fill": "#2f3a58",
+        "layer": "foot_r",
+        "marks": "ends",
+        "line": 0.5
+      },
+      "leg_l": {
+        "bind": [
+          "leg_l",
+          "knee_l",
+          "foot_l"
+        ],
+        "fill": "#46597a",
+        "marks": "ends",
+        "root": "hips"
+      },
+      "leg_r": {
+        "bind": [
+          "leg_r",
+          "knee_r",
+          "foot_r"
+        ],
+        "fill": "#46597a",
+        "marks": "ends",
+        "root": "hips"
+      },
+      "hips": {
+        "bind": [
+          "pelvis"
+        ],
+        "fill": "#46597a",
+        "layer": "torso",
+        "group": "torso"
+      },
+      "tee": {
+        "bind": [
+          "pelvis",
+          "spine",
+          "chest",
+          "neck"
+        ],
+        "fill": "#f1ede2",
+        "layer": "torso",
+        "group": "torso",
+        "mode": "visible",
+        "order": 1
+      },
+      "neck": {
+        "bind": [
+          "neck",
+          "head"
+        ],
+        "fill": "#f0c9a6",
+        "layer": "neck",
+        "root": "head",
+        "against": [
+          "tee",
+          "sleeve_l",
+          "sleeve_r"
+        ]
+      },
+      "arm_l": {
+        "bind": [
+          "arm_l",
+          "elbow_l",
+          "hand_l"
+        ],
+        "fill": "#f0c9a6",
+        "group": "arm_l",
+        "marks": "ends"
+      },
+      "sleeve_l": {
+        "bind": [
+          "arm_l",
+          "elbow_l",
+          "hand_l"
+        ],
+        "fill": "#f1ede2",
+        "group": "arm_l",
+        "mode": "visible",
+        "marks": "ends",
+        "order": 1,
+        "root": "tee"
+      },
+      "arm_r": {
+        "bind": [
+          "arm_r",
+          "elbow_r",
+          "hand_r"
+        ],
+        "fill": "#f0c9a6",
+        "group": "arm_r",
+        "marks": "ends"
+      },
+      "sleeve_r": {
+        "bind": [
+          "arm_r",
+          "elbow_r",
+          "hand_r"
+        ],
+        "fill": "#f1ede2",
+        "group": "arm_r",
+        "mode": "visible",
+        "marks": "ends",
+        "order": 1,
+        "root": "tee"
+      },
+      "hand_l": {
+        "bind": [
+          "hand_l"
+        ],
+        "fill": "#f0c9a6",
+        "line": 0.5,
+        "root": "arm_l"
+      },
+      "hand_r": {
+        "bind": [
+          "hand_r"
+        ],
+        "fill": "#f0c9a6",
+        "line": 0.5,
+        "root": "arm_r"
+      },
+      "head": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#f0c9a6",
+        "group": "face",
+        "marks": "four",
+        "order": 2,
+        "pixels": 5000
+      },
+      "mouth": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#dfa58f",
+        "group": "face",
+        "mode": "visible",
+        "order": 3,
+        "line": 0,
+        "min_pixels": 20
+      },
+      "eye_l": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#fbfaf4",
+        "group": "face",
+        "mode": "visible",
+        "order": 4,
+        "line": 0.4,
+        "ignore": [
+          "iris_l"
+        ],
+        "min_pixels": 20
+      },
+      "eye_r": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#fbfaf4",
+        "group": "face",
+        "mode": "visible",
+        "order": 4,
+        "line": 0.4,
+        "ignore": [
+          "iris_r"
+        ],
+        "min_pixels": 20
+      },
+      "iris_l": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#5a4632",
+        "group": "face",
+        "mode": "visible",
+        "order": 5,
+        "line": 0,
+        "clip": "eye_l",
+        "ignore": [
+          "eye_l"
+        ],
+        "min_pixels": 8
+      },
+      "iris_r": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#5a4632",
+        "group": "face",
+        "mode": "visible",
+        "order": 5,
+        "line": 0,
+        "clip": "eye_r",
+        "ignore": [
+          "eye_r"
+        ],
+        "min_pixels": 8
+      },
+      "brow_l": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#3b2c26",
+        "group": "face",
+        "mode": "visible",
+        "order": 6,
+        "line": 0,
+        "min_pixels": 8
+      },
+      "brow_r": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#3b2c26",
+        "group": "face",
+        "mode": "visible",
+        "order": 6,
+        "line": 0,
+        "min_pixels": 8
+      },
+      "hair": {
+        "bind": [
+          "head"
+        ],
+        "fill": "#3b2c26",
+        "group": "face",
+        "mode": "visible",
+        "order": 7,
+        "line": 0.5
+      }
+    }
+  },
+  "hands": {
+    "curl": 25,
+    "twist": 40
+  },
+  "elbow_bend": 12
+}
