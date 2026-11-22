@@ -64,7 +64,7 @@ def decode(png, colours):
 
 def truth_labels(recipe, solids, view, names):
     shapes = pages.shapes_in(recipe, solids, view)
-    merged = {**solids, **{n: solids[p["solid"]] for n, p in recipe["pages"]["parts"].items() if p.get("solid") in solids}}
+    merged = pages.merged(recipe, solids)
     image = Image.new("I", (W, H), -1)
     draw = ImageDraw.Draw(image)
     for name in pages.draw_order(recipe, merged, shapes, view):

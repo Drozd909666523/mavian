@@ -280,7 +280,11 @@
         "order": 0,
         "pixels": 5000,
         "inset": 0.08,
-        "anchor_depth": true
+        "anchor_depth": true,
+        "solid": [
+          "head",
+          "mouth"
+        ]
       },
       "face": {
         "bind": [
@@ -289,7 +293,10 @@
         "fill": "#f0c9a6",
         "group": "face",
         "mode": "visible",
-        "solid": "head",
+        "solid": [
+          "head",
+          "mouth"
+        ],
         "ignore": [
           "head",
           "mouth",
@@ -346,10 +353,9 @@
         "line": 0,
         "min_pixels": 20,
         "support": 4,
-        "ignore": [
-          "face"
-        ],
-        "anchor_depth": true
+        "anchor_depth": true,
+        "clip": "head",
+        "lift": 0.002
       },
       "eye_l": {
         "bind": [
@@ -366,7 +372,8 @@
         ],
         "min_pixels": 20,
         "support": 4,
-        "anchor_depth": true
+        "anchor_depth": true,
+        "clip": "head"
       },
       "eye_r": {
         "bind": [
@@ -383,7 +390,8 @@
         ],
         "min_pixels": 20,
         "support": 4,
-        "anchor_depth": true
+        "anchor_depth": true,
+        "clip": "head"
       },
       "iris_l": {
         "bind": [
@@ -435,7 +443,8 @@
         "ignore": [
           "face"
         ],
-        "anchor_depth": true
+        "anchor_depth": true,
+        "clip": "head"
       },
       "brow_r": {
         "bind": [
@@ -451,7 +460,8 @@
         "ignore": [
           "face"
         ],
-        "anchor_depth": true
+        "anchor_depth": true,
+        "clip": "head"
       },
       "hair": {
         "bind": [

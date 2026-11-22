@@ -11,7 +11,9 @@ Each page is an orthographic view. A part is drawn one of two ways:
   what an illustrator draws for features that wrap around their base;
 - "against": a list of parts from other groups that trim it where they are
   nearer (the skin of the neck under a collar).
-"solid" draws a part from another part's solids: the whole head under the hair
+"lift" (metres) moves a part's solids towards the camera when visibility is
+decided, so it wins over another part sharing its surface (the lips, also part
+of the head). "solid" draws a part from another part's solids: the whole head under the hair
 and, over the hair, the face where the skin shows. "close" (metres) fills
 notches in a part's outline, such as the hair's cut around an ear drawn as
 its own part: a notch has no counterpart between views and only slides.
@@ -31,7 +33,8 @@ from solids import basis, ccw, curves, ends, extremes, project, simplify, trace
 ROOT = Path(__file__).resolve().parents[3]
 MAIN = {0: "front", 90: "right", -180: "back", -90: "left"}
 QUARTERS = {45: "right_front", -45: "left_front", 135: "right_back", -135: "left_back"}
-# How far each layer sits behind its neighbours where they meet (as Kai's pages).
+# How far each layer sits behind its neighbours where they meet, metres: the
+# neck behind the head, a leg behind the jacket's hem, a boot behind the trousers.
 INSETS = {"head": 0.0, "neck": 0.035, "torso": 0.012, "pelvis": 0.012, "arm": 0.02, "hand": 0.035, "leg": 0.04, "foot": 0.06}
 
 
@@ -70,13 +73,16 @@ class Raster:
             draw.polygon([self.pixel(x, y) for x, y in zip(xs, ys)], fill=255, outline=255)
         return np.array(image) > 127
 
-    def nearest(self, sets, view):
-        """Index of the nearest set per pixel (-1: empty), by z-buffer."""
+    def nearest(self, sets, view, lifts=None):
+        """Index of the nearest set per pixel (-1: empty), by z-buffer; 'lifts'
+        moves sets towards the camera (metres) to win ties with shared surface."""
         depth = np.full((self.h, self.w), -np.inf)
         owner = np.full((self.h, self.w), -1, dtype=np.int32)
         jj, ii = np.mgrid[0:self.h, 0:self.w]
         for index, tris in enumerate(sets):
             sx, sy, sz = flat(tris, view)
+            if lifts:
+                sz = sz + lifts[index]
             px, py = self.pixel(sx, sy)
             for (ax, bx, cx), (ay, by, cy), (az, bz, cz) in zip(px, py, sz):
                 i0, i1 = int(max(min(ax, bx, cx), 0)), int(min(max(ax, bx, cx), self.w - 1)) + 1
@@ -154,6 +160,19 @@ def contour(mask, raster, eps):
     return ccw(simplify(points, eps))
 
 
+def merged(recipe, solids):
+    """Solids per drawn part: a part's "solid" names another part's solids, or a
+    list of them joined (the head with the lips, so they stay inside its outline)."""
+    out = dict(solids)
+    for name, part in recipe["pages"]["parts"].items():
+        source = part.get("solid")
+        if source:
+            names = [source] if isinstance(source, str) else source
+            if all(n in solids for n in names):
+                out[name] = np.concatenate([solids[n] for n in names])
+    return out
+
+
 def shapes_in(recipe, solids, view):
     """Every part's outline in one view (page coordinates), absent parts left out."""
     spec = recipe["pages"]
@@ -161,7 +180,7 @@ def shapes_in(recipe, solids, view):
     eps = spec.get("simplify", 0.0006)
     shapes = {}
     groups = {}
-    solids = {**solids, **{name: solids[part["solid"]] for name, part in spec["parts"].items() if part.get("solid") in solids}}
+    solids = merged(recipe, solids)
     for name, part in spec["parts"].items():
         if name in solids:
             groups.setdefault(part.get("group", name), []).append(name)
@@ -189,7 +208,7 @@ def shapes_in(recipe, solids, view):
                 if owner is None or part.get("ignore"):
                     others = [n for n in names if n not in part.get("ignore", [])]
                     owner_names = others
-                    owner = raster.nearest([solids[n] for n in others], view)
+                    owner = raster.nearest([solids[n] for n in others], view, [spec["parts"][n].get("lift", 0.0) for n in others])
                 mask = owner == owner_names.index(name)
                 min_px = part.get("min_pixels", 12)
                 if mask.sum() < min_px:
@@ -322,7 +341,7 @@ def view_page(recipe, solids, joints, yaw, pitch, title):
     spec = recipe["pages"]
     view = basis(yaw, pitch)
     shapes = shapes_in(recipe, solids, view)
-    solids = {**solids, **{n: solids[p["solid"]] for n, p in spec["parts"].items() if p.get("solid") in solids}}
+    solids = merged(recipe, solids)
     root = ET.Element("svg", {"xmlns": "http://www.w3.org/2000/svg", "width": "900", "height": "1300",
                               "viewBox": "-0.6 -1.9 1.2 1.95", "data-mavian-scale": "1", "data-mavian-origin": "0 0",
                               "data-mavian-line-width": f"{spec['line_width']}", "data-over": "[]"})
