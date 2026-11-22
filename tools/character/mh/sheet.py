@@ -1,7 +1,7 @@
 """One picture per pose to look at: the true view, the engine's frame and their
 difference, from five sides.
 
-    mavian py tools/character/mh/sheet.py tools/character/mh/ren.json [pose ...]
+    mavian py tools/character/mh/sheet.py tools/character/mh/ren.json [--facings 0,45,...] [pose ...]
 
 Without poses: rest and every pose in the recipe's check_poses. Rows: truth
 (pages drawn from the solids, solids-<pose>.npz for a pose), engine (the
@@ -53,36 +53,45 @@ def shifted(a, dj, di, fill):
 def main():
     args = sys.argv[1:]
     recipe = json.loads(Path(args[0]).read_text())
+    facings = FACINGS
+    if "--facings" in args:
+        i = args.index("--facings")
+        facings = tuple(float(x) for x in args[i + 1].split(","))
+        args = args[:i] + args[i + 2:]
     poses = args[1:] or ["rest"] + recipe.get("check_poses", [])
     name = recipe["name"]
     out = ROOT / "out" / "characters" / name / "sheets"
     out.mkdir(parents=True, exist_ok=True)
     fov = 2 * math.degrees(math.atan(1600 / PX / 2 / DISTANCE))
     for pose in poses:
-        posed = "" if pose == "rest" else f", poses=keys({{0: {pose!r}, 4: {pose!r}}})"
-        stem = f"{name}-sheet-{pose}"   # one shot per pose: poses can run side by side
+        last = len(facings) - 1
+        posed = "" if pose == "rest" else f", poses=keys({{0: {pose!r}, {max(last, 1)}: {pose!r}}})"
+        turns = ", ".join(f"{k}: {f!r}" for k, f in enumerate(facings))
+        tagged = pose if facings == FACINGS else f"{pose}-" + "_".join(f"{f:g}" for f in facings)
+        stem = f"{name}-sheet-{tagged}"   # one shot per pose: poses can run side by side
         shot = out / f"{stem}.py"
         shot.write_text(
             "import sys\n"
             f"sys.path.insert(0, {str(ROOT / 'assets')!r})\n"
             f"from {name} import MODEL, INK\n"
             "from mavian import Actor, Ground, Shot, Style, Watch, keys\n"
-            f"hero = Actor(MODEL, facing=keys({{0: 0, 4: 180}}, ease='linear'){posed})\n"
+            f"hero = Actor(MODEL, facing=keys({{{turns}}}, ease='linear'){posed})\n"
             f"shot = Shot(actors=[hero], camera=Watch(pos=(0, 0.9, {DISTANCE}), target=(0, 0.9, 0), fov={fov!r}),"
-            " size=(1000, 1600), fps=1, length=5, draw_on=1, ground=Ground(grid=False), style=Style(ink=INK, line=.008, boil=0, pressure=0))\n")
+            f" size=(1000, 1600), fps=1, length={len(facings)}, draw_on=1, ground=Ground(grid=False), style=Style(ink=INK, line=.008, boil=0, pressure=0))\n")
         subprocess.run([str(ROOT / "target" / "release" / "mavian"), "render", str(shot), "--no-video"],
                        check=True, stdout=subprocess.DEVNULL)
         solids_file = ROOT / "out" / "characters" / name / ("solids.npz" if pose == "rest" else f"solids-{pose}.npz")
         stat = solids_file.stat()
-        digest = hashlib.sha1(json.dumps([recipe["pages"], FACINGS, W, H, stat.st_size, stat.st_mtime_ns], sort_keys=True).encode()).hexdigest()[:12]
+        digest = hashlib.sha1(json.dumps([recipe["pages"], W, H, stat.st_size, stat.st_mtime_ns], sort_keys=True).encode()).hexdigest()[:12]
         cache = ROOT / "out" / "characters" / name / "truth-cache" / f"sheet-{pose}-{digest}"
-        solids, joints = (None, None) if cache.exists() else pages.load(recipe, None if pose == "rest" else pose)
+        missing = [f for f in facings if not (cache / f"{f:g}.png").exists()]
+        solids, joints = pages.load(recipe, None if pose == "rest" else pose) if missing else (None, None)
         cells = []
-        for k, facing in enumerate(FACINGS):
-            png = cache / f"{facing}.png"
+        for k, facing in enumerate(facings):
+            png = cache / f"{facing:g}.png"
             if not png.exists():
                 cache.mkdir(parents=True, exist_ok=True)
-                svg = cache / f"{facing}.svg"
+                svg = cache / f"{facing:g}.svg"
                 tree = pages.view_page(recipe, solids, joints, -facing, 0, pose)
                 # the page's width/height attributes do not share its viewBox's aspect: draw at PX
                 tree.getroot().set("width", str(W))
@@ -107,16 +116,16 @@ def main():
             diff[differ] = (220, 30, 30)
             cells.append((truth, engine, diff, (differ.sum() / max((mt | me).sum(), 1))))
         rows = [np.concatenate([c[r] for c in cells], axis=1) for r in range(3)]
-        sheet = Image.fromarray(np.concatenate(rows, axis=0)).resize((5 * W // 3, H))
+        sheet = Image.fromarray(np.concatenate(rows, axis=0)).resize((len(facings) * W // 3, H))
         draw = ImageDraw.Draw(sheet)
         cw, ch = W // 3, H // 3
         for r, label in enumerate(("truth", "engine", "difference")):
             draw.text((6, r * ch + 6), label, fill=(60, 60, 60))
-        for k, facing in enumerate(FACINGS):
-            draw.text((k * cw + cw - 70, 6), f"{facing} deg", fill=(60, 60, 60))
+        for k, facing in enumerate(facings):
+            draw.text((k * cw + cw - 70, 6), f"{facing:g} deg", fill=(60, 60, 60))
             draw.text((k * cw + cw - 70, 2 * ch + 6), f"{100 * cells[k][3]:.1f}% differ", fill=(160, 20, 20))
-        sheet.save(out / f"{pose}.png")
-        print("wrote", (out / f"{pose}.png").relative_to(ROOT))
+        sheet.save(out / f"{tagged}.png")
+        print("wrote", (out / f"{tagged}.png").relative_to(ROOT))
         sys.stdout.flush()
 
 

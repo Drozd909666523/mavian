@@ -109,28 +109,6 @@
           ],
           "overlap": 0.1
         }
-      ],
-      "follow": [
-        {
-          "part": "tee",
-          "chain": "arm"
-        },
-        {
-          "part": "hips",
-          "chain": "leg"
-        },
-        {
-          "part": "sleeve_{s}",
-          "from": "tee",
-          "chain": "arm",
-          "counter": true
-        },
-        {
-          "part": "leg_{s}",
-          "from": "hips",
-          "chain": "leg",
-          "counter": true
-        }
       ]
     },
     "shoes06": {
