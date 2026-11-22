@@ -388,8 +388,50 @@ pub(super) fn draw(
         DrawKind::Contour { bind, .. } => bind.clone(),
         DrawKind::Ribbon { joints, .. } => joints.clone(),
     };
-    let layer_anchors: BTreeMap<&str, Option<Vec<mavian_scene::Projected>>> =
-        base.iter().map(|(layer, k)| (*layer, joints_of(*k).iter().map(|j| f.cam.project(fig.joints[*j])).collect())).collect();
+    // A chain's layer (a limb) tucked under the body on the drawing starts at
+    // its parent's depth where it joins the body: its depth runs linearly from
+    // the parent joint's depth at its first joint to its last joint's own
+    // depth. Where a leg leaves the hips it is as deep as the hips, so their
+    // covering parts (a shirt's hem) stay over it in every view, while its far
+    // end still sorts by its own depth. Tucked: on the nearest drawn page the
+    // layer is drawn under every part of the layer that binds the parent joint
+    // (an arm hanging beside the shirt is drawn over it, and keeps its depth).
+    let tucked = |k: usize, parent: usize| {
+        let own = order(k);
+        let mut covered = false;
+        for (j, p) in drawing.parts().iter().enumerate() {
+            if layers[j] == layers[k] || !shown(j) {
+                continue;
+            }
+            let binds = match &p.kind {
+                DrawKind::Contour { bind, .. } => bind.contains(&parent),
+                DrawKind::Ribbon { joints, .. } => joints.contains(&parent),
+            };
+            if binds {
+                if order(j) < own {
+                    return false;
+                }
+                covered = true;
+            }
+        }
+        covered
+    };
+    let layer_anchors: BTreeMap<&str, Option<Vec<mavian_scene::Projected>>> = base
+        .iter()
+        .map(|(layer, k)| {
+            let joints = joints_of(*k);
+            let mut anchors: Option<Vec<mavian_scene::Projected>> = joints.iter().map(|j| f.cam.project(fig.joints[*j])).collect();
+            if let Some(a) = anchors.as_mut()
+                && joints.len() > 1
+                && let Some(parent) = sheet.rig.joints()[joints[0]].parent.as_deref().and_then(|p| sheet.rig.joint(p).ok())
+                && tucked(*k, parent)
+                && let Some(pp) = f.cam.project(fig.joints[parent])
+            {
+                a[0].depth = pp.depth;
+            }
+            (*layer, anchors)
+        })
+        .collect();
     for (k, part) in drawing.parts().iter().enumerate() {
         let id = ids[k][0];
         let start = b.out.len();
@@ -476,7 +518,15 @@ pub(super) fn draw(
                     continue;
                 }
                 if part.style.fill.is_some() {
-                    fill(b, id, &[points], false, true, &depth, style);
+                    let limb = if bind.len() > 1 {
+                        let anchors: Vec<mavian_rig::Anchor> = anchors.iter().map(|a| mavian_rig::Anchor { x: a.x, y: a.y, scale: a.scale }).collect();
+                        shape.limb_fill(&anchors, scale)
+                    } else {
+                        None
+                    };
+                    let normalize = limb.is_some();
+                    let polygons: Vec<Vec<Point2>> = limb.unwrap_or_else(|| vec![points]);
+                    fill(b, id, &polygons, normalize, true, &depth, style);
                 } else {
                     curve(b, id, &points, shape.closed, &depth, style);
                 }

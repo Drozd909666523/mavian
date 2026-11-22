@@ -305,6 +305,9 @@ pub struct Shape<'a> {
     /// Followed bones in this view (see DrawStyle::follow): joint, child,
     /// their rest positions in the outline's coordinates, radius, strength.
     pub follow: Vec<FollowedBone>,
+    /// A limb (see 'limb_like'): skinned as rigid pieces, one per bone, with
+    /// round caps over its inner joints ('skinned', 'joint_caps').
+    pub limb: bool,
 }
 
 /// A joint a part partly follows, as seen in one view.
@@ -327,6 +330,170 @@ impl FollowedBone {
         let t = (1.0 - m::hypot(p.0 - self.at.0, p.1 - self.at.1) / self.radius).clamp(0.0, 1.0);
         self.strength * t * t * (3.0 - 2.0 * t)
     }
+}
+
+/// The bone (index of its first joint among `segments`) nearest to a point.
+fn nearest_bone(p: Point2, bones: &[Point2], segments: &[usize]) -> usize {
+    let distance = |s: usize| {
+        let (a, z) = (bones[s], bones[s + 1]);
+        let d = (z.0 - a.0, z.1 - a.1);
+        let t = (((p.0 - a.0) * d.0 + (p.1 - a.1) * d.1) / (d.0 * d.0 + d.1 * d.1)).clamp(0.0, 1.0);
+        m::hypot(p.0 - a.0 - d.0 * t, p.1 - a.1 - d.1 * t)
+    };
+    segments.iter().copied().min_by(|a, b| distance(*a).total_cmp(&distance(*b))).unwrap_or(0)
+}
+
+impl Shape<'_> {
+    /// For a limb, the bone (index of its first joint) each outline point goes
+    /// with: its nearest bone in the most weighted drawn view, the same for all
+    /// views, so the views' placements blend point by point. None otherwise.
+    pub fn limb_assignment(&self) -> Option<Vec<usize>> {
+        if !self.limb {
+            return None;
+        }
+        let (points, bones) = match self.keyed.iter().max_by(|a, b| a.0.total_cmp(&b.0)) {
+            Some((_, p, b)) => (&p[..], &b[..]),
+            None => (&self.points[..], &self.bones[..]),
+        };
+        let segments: Vec<usize> = (0..bones.len() - 1).filter(|&s| m::hypot(bones[s + 1].0 - bones[s].0, bones[s + 1].1 - bones[s].1) > 1e-5).collect();
+        if segments.is_empty() {
+            return None;
+        }
+        Some(points.iter().map(|&p| nearest_bone(p, bones, &segments)).collect())
+    }
+    /// A limb as polygons to fill together, the way a thick polyline is stroked
+    /// with round joins: per bone the whole drawing carried by that bone alone,
+    /// cut flat across the bone at its inner joints, plus a disc over each
+    /// inner joint as wide as the limb there. Pieces neither stick past the joint on the inside of
+    /// a bend nor leave a gap on the outside. None for parts that are not limbs.
+    pub fn limb_fill(&self, anchors: &[Anchor], scale: f64) -> Option<Vec<Vec<Point2>>> {
+        if !self.limb || self.bones.len() < 2 {
+            return None;
+        }
+        let views: Vec<(f64, &[Point2], &[Point2])> = if self.keyed.is_empty() {
+            vec![(1.0, &self.points[..], &self.bones[..])]
+        } else {
+            self.keyed.iter().map(|(w, p, b)| (*w, &p[..], &b[..])).collect()
+        };
+        let caps = self.cap_centres(anchors, scale);
+        let dir = |s: usize| {
+            let d = (anchors[s + 1].x - anchors[s].x, anchors[s + 1].y - anchors[s].y);
+            let l = m::hypot(d.0, d.1).max(1e-9);
+            (d.0 / l, d.1 / l)
+        };
+        // bones past an inner joint the drawing does not reach (a sleeve ends
+        // above the elbow) carry nothing
+        let reach = (1..self.bones.len() - 1).find(|j| !caps.iter().any(|c| c.0 == *j)).unwrap_or(self.bones.len() - 1);
+        let mut out = Vec::new();
+        for s in 0..reach {
+            if m::hypot(anchors[s + 1].x - anchors[s].x, anchors[s + 1].y - anchors[s].y) < 1e-9 && self.bones.len() > 2 {
+                continue;
+            }
+            // the whole drawing carried by this bone alone, cut to its stretch
+            let mut piece = vec![(0.0, 0.0); views[0].1.len()];
+            for &(w, points, bones) in &views {
+                for (o, p) in piece.iter_mut().zip(skin(points, &bones[s..s + 2], &anchors[s..s + 2], scale)) {
+                    o.0 += p.0 * w;
+                    o.1 += p.1 * w;
+                }
+            }
+            // flat ends across the bone at its inner joints (through the cap's
+            // centre, so the cap's half-width meets the end's)
+            for &(j, c, _) in &caps {
+                if j == s && s > 0 {
+                    piece = clip_half_plane(&piece, c, dir(s));
+                } else if j == s + 1 && j < reach {
+                    let d = dir(s);
+                    piece = clip_half_plane(&piece, c, (-d.0, -d.1));
+                }
+            }
+            if piece.len() >= 3 {
+                out.push(piece);
+            }
+        }
+        for (_, c, r) in caps {
+            out.push(
+                (0..32)
+                    .map(|k| {
+                        let (s, co) = m::sin_cos(k as f64 * std::f64::consts::TAU / 32.0);
+                        (c.0 + r * co, c.1 + r * s)
+                    })
+                    .collect(),
+            );
+        }
+        Some(out)
+    }
+    /// Joint discs of a limb on screen: (joint, centre, radius), at inner
+    /// joints the drawing covers. Between drawn views the outline is
+    /// placed view by view (keyed): each view's disc from its own drawing and
+    /// bones, blended by weight.
+    fn cap_centres(&self, anchors: &[Anchor], scale: f64) -> Vec<(usize, Point2, f64)> {
+        let views: Vec<(f64, &[Point2], &[Point2])> = if self.keyed.is_empty() {
+            vec![(1.0, &self.points[..], &self.bones[..])]
+        } else {
+            self.keyed.iter().map(|(w, p, b)| (*w, &p[..], &b[..])).collect()
+        };
+        let mut caps = Vec::new();
+        for j in 1..self.bones.len() - 1 {
+            let mut sum = (0.0, 0.0, 0.0, 0.0);
+            for &(w, points, bones) in &views {
+                let Some((c, r)) = joint_cap(points, bones, j) else { continue };
+                let place = |s: usize, p: Point2| skin(&[p], &bones[s..s + 2], &anchors[s..s + 2], scale)[0];
+                let (c1, c2) = (place(j - 1, c), place(j, c));
+                sum = (sum.0 + (c1.0 + c2.0) * 0.5 * w, sum.1 + (c1.1 + c2.1) * 0.5 * w, sum.2 + r * w, sum.3 + w);
+            }
+            if sum.3 > 0.0 {
+                caps.push((j, (sum.0 / sum.3, sum.1 / sum.3), sum.2 / sum.3 * anchors[j].scale * scale));
+            }
+        }
+        caps
+    }
+}
+
+/// The part of a polygon on the side of a line through `at` that `normal`
+/// points to (Sutherland–Hodgman against one half-plane).
+fn clip_half_plane(poly: &[Point2], at: Point2, normal: Point2) -> Vec<Point2> {
+    let side = |p: Point2| (p.0 - at.0) * normal.0 + (p.1 - at.1) * normal.1;
+    let mut out = Vec::with_capacity(poly.len());
+    for i in 0..poly.len() {
+        let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+        let (sp, sq) = (side(p), side(q));
+        if sp >= 0.0 {
+            out.push(p);
+        }
+        if (sp >= 0.0) != (sq >= 0.0) {
+            let t = sp / (sp - sq);
+            out.push((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t));
+        }
+    }
+    out
+}
+
+/// A cap over joint `j` of a drawn limb (page coordinates): centre and radius
+/// of the disc spanning the outline's two sides by the joint, each side's point
+/// nearest to the joint; None where the drawing does not cover the joint.
+fn joint_cap(points: &[Point2], bones: &[Point2], j: usize) -> Option<(Point2, f64)> {
+    let (a, z) = (bones[j], bones[j + 1]);
+    let d = (z.0 - a.0, z.1 - a.1);
+    let len = m::hypot(d.0, d.1);
+    if len < 1e-5 {
+        return None;
+    }
+    let dir = (d.0 / len, d.1 / len);
+    let (mut lo, mut hi) = ((f64::INFINITY, a), (f64::INFINITY, a));
+    for &p in points {
+        let r = (p.0 - a.0, p.1 - a.1);
+        let side = if dir.0 * r.1 - dir.1 * r.0 > 0.0 { &mut hi } else { &mut lo };
+        let dist = m::hypot(r.0, r.1);
+        if dist < side.0 {
+            *side = (dist, p);
+        }
+    }
+    let ((dl, pl), (dh, ph)) = (lo, hi);
+    if !dl.is_finite() || !dh.is_finite() || dl + dh > 0.5 * len {
+        return None;
+    }
+    Some((((pl.0 + ph.0) * 0.5, (pl.1 + ph.1) * 0.5), m::hypot(ph.0 - pl.0, ph.1 - pl.1) * 0.5))
 }
 
 /// Soften corners that posing made: wherever the placed outline turns more
@@ -425,14 +592,20 @@ pub fn partial_rotation(r: &Mat3, k: f64) -> Mat3 {
     ])
 }
 impl Shape<'_> {
-    /// The outline skinned onto projected joints (see 'skin').
+    /// The outline skinned onto projected joints: a limb by rigid pieces
+    /// ('skin_rigid'), anything else blended ('skin').
     pub fn skinned(&self, anchors: &[Anchor], scale: f64) -> Vec<Point2> {
+        let assignment = self.limb_assignment();
+        let place = |points: &[Point2], bones: &[Point2]| match &assignment {
+            Some(a) => points.iter().zip(a).map(|(p, &s)| skin(&[*p], &bones[s..s + 2], &anchors[s..s + 2], scale)[0]).collect(),
+            None => skin(points, bones, anchors, scale),
+        };
         if self.keyed.is_empty() {
-            return skin(&self.points, &self.bones, anchors, scale);
+            return place(&self.points, &self.bones);
         }
         let mut out = vec![(0.0, 0.0); self.points.len()];
         for (w, points, bones) in &self.keyed {
-            for (o, p) in out.iter_mut().zip(skin(points, bones, anchors, scale)) {
+            for (o, p) in out.iter_mut().zip(place(points, bones)) {
                 o.0 += p.0 * w;
                 o.1 += p.1 * w;
             }
@@ -564,7 +737,8 @@ impl Prepared {
         // A chain also keeps each view with its own bones: skinned onto the
         // frame's joints one by one and blended after, an arm drawn slanting
         // in one view and upright in the next turns instead of thinning.
-        let mut keyed: Vec<(f64, Vec<Point2>, Vec<Point2>)> = if key.bones.len() > 1 && present.len() > 1 && limb_like(&present, &self.keys) {
+        let limb = key.bones.len() > 1 && limb_like(&present, &self.keys);
+        let mut keyed: Vec<(f64, Vec<Point2>, Vec<Point2>)> = if limb && present.len() > 1 {
             present.iter().map(|(i, w)| (w / total, self.keys[*i].samples.clone().unwrap(), self.keys[*i].bones.clone())).collect()
         } else {
             Vec::new()
@@ -623,7 +797,7 @@ impl Prepared {
                 FollowedBone { joint, parent, rest_turn, at, radius, strength }
             })
             .collect();
-        Some(Shape { points, closed: self.closed, bones, order: key.order, over: &key.over, keyed, lift, follow })
+        Some(Shape { points, closed: self.closed, bones, order: key.order, over: &key.over, keyed, lift, follow, limb })
     }
 }
 

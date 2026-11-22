@@ -187,3 +187,38 @@ fn only_corners_that_posing_made_are_softened() {
     soften_new_corners(&mut kinked, &line, false);
     assert!(kinked[15].1 > before[15].1 + 1e-4, "the kink's apex moves towards its neighbours");
 }
+
+#[test]
+fn a_bent_limb_fills_like_a_round_joined_stroke() {
+    use mavian_rig::Anchor;
+    // a limb 2 long and 0.2 thick on three joints, bent 90 degrees at the middle
+    let rig = Rig::new(vec![Joint::root("a"), Joint::new("b", "a", (0.0, -1.0, 0.0)), Joint::new("c", "b", (0.0, -1.0, 0.0))], &[]).unwrap();
+    let limb = VectorPath::new(vec![C::Move((-0.1, 0.0)), C::Line((-0.1, -2.0)), C::Line((0.1, -2.0)), C::Line((0.1, 0.0)), C::Close]).unwrap();
+    let part = DrawPart {
+        name: "limb".into(),
+        kind: DrawKind::Contour { bind: vec![0, 1, 2], view: 0, keys: vec![Key::new(0.0, 0.0, Some(limb))], morphs: BTreeMap::new(), variants: BTreeMap::new(), anchor: None },
+        style: DrawStyle::default(),
+    };
+    let d = Drawing::new(vec![part], Vec::new(), &rig).unwrap();
+    let s = d.shape(0, 0.0, 0.0, &BTreeMap::new(), None).unwrap();
+    assert!(s.limb);
+    // screen, y down: down to the elbow, then to the right
+    let anchors = [Anchor { x: 0.0, y: 0.0, scale: 1.0 }, Anchor { x: 0.0, y: 1.0, scale: 1.0 }, Anchor { x: 1.0, y: 1.0, scale: 1.0 }];
+    let polygons = s.limb_fill(&anchors, 1.0).unwrap();
+    let inside = |p: (f64, f64)| {
+        polygons.iter().any(|poly| {
+            let mut c = false;
+            for i in 0..poly.len() {
+                let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+                if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) {
+                    c = !c;
+                }
+            }
+            c
+        })
+    };
+    assert!(inside((-0.06, 1.06)), "the outside of the bend is round and filled");
+    assert!(inside((0.0, 0.5)) && inside((0.5, 1.0)), "both halves are there");
+    assert!(!inside((0.05, 1.5)), "the upper half does not stick past the joint");
+    assert!(!inside((-0.09, 1.09)), "the outside corner is round, not mitred");
+}
