@@ -204,7 +204,7 @@ fn a_bent_limb_fills_like_a_round_joined_stroke() {
     assert!(s.limb);
     // screen, y down: down to the elbow, then to the right
     let anchors = [Anchor { x: 0.0, y: 0.0, scale: 1.0 }, Anchor { x: 0.0, y: 1.0, scale: 1.0 }, Anchor { x: 1.0, y: 1.0, scale: 1.0 }];
-    let polygons = s.limb_fill(&anchors, 1.0).unwrap();
+    let polygons = s.limb_fill(&anchors, 1.0, &|_| {}).unwrap();
     let inside = |p: (f64, f64)| {
         polygons.iter().any(|poly| {
             let mut c = false;

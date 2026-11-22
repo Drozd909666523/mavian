@@ -366,7 +366,9 @@ impl Shape<'_> {
     /// cut flat across the bone at its inner joints, plus a disc over each
     /// inner joint as wide as the limb there. Pieces neither stick past the joint on the inside of
     /// a bend nor leave a gap on the outside. None for parts that are not limbs.
-    pub fn limb_fill(&self, anchors: &[Anchor], scale: f64) -> Option<Vec<Vec<Point2>>> {
+    /// `adjust` moves each placed piece (index by index with `points`) as the
+    /// rest of the outline is moved after skinning (following other joints).
+    pub fn limb_fill(&self, anchors: &[Anchor], scale: f64, adjust: &dyn Fn(&mut [Point2])) -> Option<Vec<Vec<Point2>>> {
         if !self.limb || self.bones.len() < 2 {
             return None;
         }
@@ -397,6 +399,7 @@ impl Shape<'_> {
                     o.1 += p.1 * w;
                 }
             }
+            adjust(&mut piece);
             // flat ends across the bone at its inner joints (through the cap's
             // centre, so the cap's half-width meets the end's)
             for &(j, c, _) in &caps {
@@ -427,7 +430,10 @@ impl Shape<'_> {
     /// joints the drawing covers. Between drawn views the outline is
     /// placed view by view (keyed): each view's disc from its own drawing and
     /// bones, blended by weight.
-    fn cap_centres(&self, anchors: &[Anchor], scale: f64) -> Vec<(usize, Point2, f64)> {
+    pub fn cap_centres(&self, anchors: &[Anchor], scale: f64) -> Vec<(usize, Point2, f64)> {
+        if !self.limb || self.bones.len() < 3 {
+            return Vec::new();
+        }
         let views: Vec<(f64, &[Point2], &[Point2])> = if self.keyed.is_empty() {
             vec![(1.0, &self.points[..], &self.bones[..])]
         } else {
@@ -448,6 +454,59 @@ impl Shape<'_> {
         }
         caps
     }
+}
+
+/// Smooth a closed outline near given joints: resampled evenly, then each
+/// point moves towards its neighbours' mean, fully within a joint's radius
+/// times `reach` and fading to nothing at twice that. Turns the steps where a
+/// limb's pieces meet into curves and leaves the rest of the outline alone.
+pub fn smooth_near(outline: &[Point2], joints: &[(Point2, f64)], reach: f64, step: f64) -> Vec<Point2> {
+    let n = outline.len();
+    if n < 3 || joints.is_empty() {
+        return outline.to_vec();
+    }
+    // even resampling, so the smoothing acts at one scale everywhere
+    let mut pts = Vec::new();
+    for i in 0..n {
+        let (a, b) = (outline[i], outline[(i + 1) % n]);
+        let len = m::hypot(b.0 - a.0, b.1 - a.1);
+        let k = (len / step).ceil().max(1.0) as usize;
+        for t in 0..k {
+            let f = t as f64 / k as f64;
+            pts.push((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f));
+        }
+    }
+    let n = pts.len();
+    let weight: Vec<f64> = pts
+        .iter()
+        .map(|p| {
+            joints
+                .iter()
+                .map(|(c, r)| {
+                    let d = m::hypot(p.0 - c.0, p.1 - c.1) / (r * reach).max(1e-9);
+                    (2.0 - d).clamp(0.0, 1.0)
+                })
+                .fold(0.0, f64::max)
+        })
+        .collect();
+    if weight.iter().all(|w| *w == 0.0) {
+        return outline.to_vec();
+    }
+    // as many rounds as it takes to spread over about a joint's radius
+    let radius = joints.iter().map(|j| j.1).fold(0.0, f64::max);
+    let rounds = (m::powi(radius / step, 2) * 0.25).clamp(4.0, 400.0) as usize;
+    for _ in 0..rounds {
+        let before = pts.clone();
+        for i in 0..n {
+            let w = weight[i];
+            if w == 0.0 {
+                continue;
+            }
+            let (a, b) = (before[(i + n - 1) % n], before[(i + 1) % n]);
+            pts[i] = (before[i].0 + ((a.0 + b.0) * 0.5 - before[i].0) * 0.5 * w, before[i].1 + ((a.1 + b.1) * 0.5 - before[i].1) * 0.5 * w);
+        }
+    }
+    pts
 }
 
 /// The part of a polygon on the side of a line through `at` that `normal`

@@ -30,6 +30,9 @@ fn add_polygon(builder: &mut lyon_tessellation::path::path::Builder, points: &[P
     }
     builder.end(true);
 }
+fn polygon_area(p: &[Point2]) -> f64 {
+    (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); a.0 * b.1 - b.0 * a.1 }).sum::<f64>().abs() * 0.5
+}
 fn paths_union(polygons: &[Vec<Point2>], normalize: bool) -> VertexBuffers<[f32; 2], u32> {
     let mut builder = Path::builder();
     for p in polygons {
@@ -307,7 +310,24 @@ fn screen_up(fig: &mavian_rig::Figure, cam: &mavian_scene::Camera, j: usize, rea
     if l < 1e-9 { (0.0, -1.0) } else { (up.0 / l, up.1 / l) }
 }
 /// Depth at a screen point, linear along the chain from its first to its last joint.
-fn plane_depth(anchors: &[mavian_scene::Projected], p: Point2) -> f64 {
+fn plane_depth(anchors: &[mavian_scene::Projected], p: Point2, limb: bool) -> f64 {
+    // a limb's layer: along its nearest bone, so a bent arm's forearm is as
+    // deep as the forearm, not as a straight line from shoulder to hand (which
+    // put a raised forearm behind an ear); other chains (a torso) keep one plane
+    if limb && anchors.len() > 2 {
+        let mut best = (f64::INFINITY, anchors[0].depth);
+        for w in anchors.windows(2) {
+            let (a, z) = (w[0], w[1]);
+            let d = (z.x - a.x, z.y - a.y);
+            let len2 = dot(d, d);
+            let t = if len2 < 1e-9 { 0.0 } else { (dot(sub(p, (a.x, a.y)), d) / len2).clamp(0.0, 1.0) };
+            let dist = length(sub(p, (a.x + d.0 * t, a.y + d.1 * t)));
+            if dist < best.0 {
+                best = (dist, a.depth + (z.depth - a.depth) * t);
+            }
+        }
+        return best.1;
+    }
     let (a, z) = (anchors[0], anchors[anchors.len() - 1]);
     let d = (z.x - a.x, z.y - a.y);
     let len2 = dot(d, d);
@@ -459,7 +479,8 @@ pub(super) fn draw(
         let Some(layer_anchors) = layer_anchors[layers[k]].as_deref() else { continue };
         // linear across the layer, so a part's large fill triangles interpolate
         // it exactly and parts of one layer meet at equal depth on every pixel
-        let layer_depth = |p: Point2| plane_depth(layer_anchors, p);
+        let limb_layer = shapes[base[layers[k]]].as_ref().is_some_and(|s| s.limb);
+        let layer_depth = |p: Point2| plane_depth(layer_anchors, p, limb_layer);
         let base = st.line * part.style.line * scale * m::pow(sref, st.zoom) * m::pow(SCALE0, 1.0 - st.zoom);
         let style = (base, sref, ink);
         // the step must stay above the depth buffer's resolution at this distance
@@ -493,22 +514,25 @@ pub(super) fn draw(
                 // joints of other chains this part follows near them: a point turns
                 // in 3D about the joint by a share of the joint's turn relative to
                 // its parent, taken as lying in the screen plane through the joint
-                for fb in &shape.follow {
-                    let (jpos, jrot) = (fig.joints[fb.joint], fig.rots[fb.joint]);
-                    let parent = fb.parent.map_or(mavian_core::Mat3::IDENT, |p| fig.rots[p]);
-                    let turn = jrot * fb.rest_turn * parent.transpose();
-                    let Some(jp) = f.cam.project(jpos) else { continue };
-                    for (o, p) in points.iter_mut().zip(&shape.points) {
-                        let k = fb.weight(*p);
-                        if k == 0.0 {
-                            continue;
-                        }
-                        let p3 = f.cam.unproject(o.0, o.1, jp.depth);
-                        if let Some(q) = f.cam.project(jpos + mavian_rig::partial_rotation(&turn, k) * (p3 - jpos)) {
-                            *o = (q.x, q.y);
+                let follow = |placed: &mut [Point2]| {
+                    for fb in &shape.follow {
+                        let (jpos, jrot) = (fig.joints[fb.joint], fig.rots[fb.joint]);
+                        let parent = fb.parent.map_or(mavian_core::Mat3::IDENT, |p| fig.rots[p]);
+                        let turn = jrot * fb.rest_turn * parent.transpose();
+                        let Some(jp) = f.cam.project(jpos) else { continue };
+                        for (o, p) in placed.iter_mut().zip(&shape.points) {
+                            let k = fb.weight(*p);
+                            if k == 0.0 {
+                                continue;
+                            }
+                            let p3 = f.cam.unproject(o.0, o.1, jp.depth);
+                            if let Some(q) = f.cam.project(jpos + mavian_rig::partial_rotation(&turn, k) * (p3 - jpos)) {
+                                *o = (q.x, q.y);
+                            }
                         }
                     }
-                }
+                };
+                follow(&mut points);
                 if bind.len() > 1 || !shape.follow.is_empty() {
                     mavian_rig::soften_new_corners(&mut points, &shape.points, shape.closed);
                 }
@@ -520,12 +544,25 @@ pub(super) fn draw(
                 if part.style.fill.is_some() {
                     let limb = if bind.len() > 1 {
                         let anchors: Vec<mavian_rig::Anchor> = anchors.iter().map(|a| mavian_rig::Anchor { x: a.x, y: a.y, scale: a.scale }).collect();
-                        shape.limb_fill(&anchors, scale)
+                        shape.limb_fill(&anchors, scale, &follow)
                     } else {
                         None
                     };
                     let normalize = limb.is_some();
-                    let polygons: Vec<Vec<Point2>> = limb.unwrap_or_else(|| vec![points]);
+                    let polygons: Vec<Vec<Point2>> = match limb {
+                        // the pieces merged into one outline, smoothed where they meet
+                        Some(pieces) => {
+                            let anchors: Vec<mavian_rig::Anchor> = anchors.iter().map(|a| mavian_rig::Anchor { x: a.x, y: a.y, scale: a.scale }).collect();
+                            let joints: Vec<(Point2, f64)> = shape.cap_centres(&anchors, scale).into_iter().map(|(_, c, r)| (c, r)).collect();
+                            let merged = boundaries(&paths_union(&pieces, true));
+                            let outer = merged.into_iter().max_by(|a, b| polygon_area(a).total_cmp(&polygon_area(b)));
+                            match outer {
+                                Some(o) => vec![mavian_rig::smooth_near(&o, &joints, 1.5, 1.0)],
+                                None => pieces,
+                            }
+                        }
+                        None => vec![points],
+                    };
                     fill(b, id, &polygons, normalize, true, &depth, style);
                 } else {
                     curve(b, id, &points, shape.closed, &depth, style);
