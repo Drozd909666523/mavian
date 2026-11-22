@@ -232,9 +232,9 @@ grabbing hand to the handle point. See `assets/cup.py`.
 ```python
 from mavian import Model, Projection
 
-pages = {angle: Projection.from_svg(f"assets/kai_{name}.svg")
+pages = {angle: Projection.from_svg(f"assets/ren_{name}.svg")
          for angle, name in {0: "front", 90: "right", -180: "back", -90: "left"}.items()}
-kai = Model.from_projections("kai", PARENTS, pages, feet=[("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")])
+ren = Model.from_projections("ren", PARENTS, pages, feet=[("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")])
 dressed = MANNEQUIN.with_projections(pages)   # the same art on the stock rig
 ```
 
@@ -246,8 +246,9 @@ agree within `tolerance`, default 2 cm). Every other page is free art: its joint
 marks only say where that page's parts hang. A part missing from a page is
 absent in that view.
 
-`assets/kai_*.svg` is an original test character; `tools/character/build.py`
-made the first version of his pages from rough solids.
+`assets/ren_*.svg` is the test character: pages generated from a MakeHuman
+character (CC0 assets) by `tools/character/mh`, which also draws the true view
+at any angle and in any pose, to measure the engine against (see STATE.md).
 
 ### Page format (SVG)
 
@@ -263,6 +264,7 @@ Draw pages in any editor that writes plain SVG (Inkscape works).
 | `id="hand_r@hold"` | Replacement drawing `hold` of part `hand_r` in this view |
 | `data-grip="true"`, `data-depth="-0.03"` | Shown only while holding; set back where layers meet |
 | `data-clip`, `data-root` | Clip to another part, seamless same-fill join |
+| `data-anchor-depth="true"` | A single-joint part sorts in its layer by its 3D anchor's depth (an ear turning behind the head) |
 | `data-view` | View joint |
 | `data-over='[["head","neck"]]'` on the root | Cover rules across layers for this page |
 | `data-guide="true"` | Ignored helper art |
@@ -272,8 +274,8 @@ The root needs a `viewBox`. `data-mavian-scale` is metres per SVG unit (default
 colours (`data-fill="paper"`/`"ink"` follows the theme); stroke width becomes the
 line weight relative to `data-mavian-line-width` (default `0.014` m). Compound
 paths, gradients, CSS, masks and filters are rejected with the file name.
-`Projection.to_svg(path)` writes a page back. See `assets/kai_*.svg`,
-`shots/kai.py` and the code-drawn `shots/vector.py`.
+`Projection.to_svg(path)` writes a page back. See `assets/ren_*.svg`,
+`shots/ren.py` and the code-drawn `shots/vector.py`.
 
 ## Create and import complex models
 

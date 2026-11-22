@@ -222,8 +222,8 @@ def flat():
 
 def turn():
     hero = Actor(MODEL, facing=keys({0: 0, 2: 90, 4: 180, 6: 270, 8: 360}, ease="linear"))
-    # a low camera: these shoes are drawn at eye level only (Kai's boots ride a
-    # knee-ankle-toe chain and the mug has views from above, for higher cameras)
+    # a low camera: these shoes are drawn at eye level only (the mug has views
+    # from above, for higher cameras)
     return Shot(actors=[hero], camera=Watch(pos=(0, 0.6, 4.4), target=(0, 0.92, 0), fov=36),
                 fps=24, length=8, size=(960, 720), draw_on=1, ground=Ground(grid=False),
                 style=Style(line=.016, boil=0, pressure=0, ink=INK))

@@ -1,15 +1,7 @@
-"""Rough solids projected into drawn character pages.
-
-A character design is built from simple volumes (lofts along sections,
-ellipsoids, cones). Each page is one orthographic view: every part's volume is
-rasterised, its outer contour traced and fitted with smooth curves. The pages
-are ordinary editable drawings afterwards; the solids only give a consistent
-starting point for all views. Pure Python plus Pillow.
+"""Page geometry for drawn character pages: views, projection, contour tracing
+and smooth curves (used by tools/character/mh/pages.py). Pure Python.
 """
 from math import atan2, cos, hypot, pi, radians, sin, sqrt
-from PIL import Image, ImageDraw
-
-# --- vectors ------------------------------------------------------------------
 
 
 def add(a, b):
@@ -58,125 +50,6 @@ def project(p, view):
 
 def depth(p, view):
     return dot(p, view[2])
-
-# --- solids: each is a list of triangles (3D) ----------------------------------
-
-
-def frame_for(direction, hint=(0.0, 0.0, 1.0)):
-    """Two unit vectors across a direction: side, then front."""
-    d = norm(direction)
-    if abs(dot(d, hint)) > 0.95:
-        hint = (1.0, 0.0, 0.0)
-    side = norm(cross(hint, d))
-    front = norm(cross(d, side))
-    return side, front
-
-
-def loft(sections, around=28, start=0.0, end=2 * pi, caps=True, hint=(0.0, 0.0, 1.0)):
-    """Triangles of a tube through sections (centre, side radius, front radius,
-    optional (dx, dz) offset of the ring in its own frame). `start..end` limits
-    the angle around (0 = side, pi/2 = front), for open garments."""
-    rings = []
-    for i, s in enumerate(sections):
-        c, a, b = s[0], s[1], s[2]
-        prev = sections[max(i - 1, 0)][0]
-        nxt = sections[min(i + 1, len(sections) - 1)][0]
-        side, front = frame_for(sub(nxt, prev), hint)
-        full = abs(end - start - 2 * pi) < 1e-9
-        count = around if full else around + 1
-        ring = []
-        for k in range(count):
-            t = start + (end - start) * k / around
-            ring.append(add(c, add(mul(side, a * cos(t)), mul(front, b * sin(t)))))
-        rings.append(ring)
-    tris = []
-    full = abs(end - start - 2 * pi) < 1e-9
-    for r0, r1 in zip(rings, rings[1:]):
-        n = len(r0)
-        for k in range(n if full else n - 1):
-            k1 = (k + 1) % n
-            tris.append((r0[k], r0[k1], r1[k1]))
-            tris.append((r0[k], r1[k1], r1[k]))
-    if caps and full:
-        for ring, centre in ((rings[0], sections[0][0]), (rings[-1], sections[-1][0])):
-            for k in range(len(ring)):
-                tris.append((centre, ring[k], ring[(k + 1) % len(ring)]))
-    return tris
-
-
-def ellipsoid(centre, radii, lat=(-pi / 2, pi / 2), lon=(0.0, 2 * pi), steps=(16, 28), turn=None):
-    """Triangles of an ellipsoid patch; latitude from -pi/2 (bottom) to pi/2,
-    longitude from +x around through +z. `turn` = (x axis, y axis, z axis)."""
-    axes = turn or ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-    def point(u, v):
-        local = (radii[0] * cos(u) * cos(v), radii[1] * sin(u), radii[2] * cos(u) * sin(v))
-        return add(centre, add(add(mul(axes[0], local[0]), mul(axes[1], local[1])), mul(axes[2], local[2])))
-    nu, nv = steps
-    tris = []
-    for i in range(nu):
-        u0 = lat[0] + (lat[1] - lat[0]) * i / nu
-        u1 = lat[0] + (lat[1] - lat[0]) * (i + 1) / nu
-        for j in range(nv):
-            v0 = lon[0] + (lon[1] - lon[0]) * j / nv
-            v1 = lon[0] + (lon[1] - lon[0]) * (j + 1) / nv
-            a, b, c, d = point(u0, v0), point(u0, v1), point(u1, v1), point(u1, v0)
-            tris.append((a, b, c))
-            tris.append((a, c, d))
-    return tris
-
-
-def cone(base, tip, radius, around=12, bend=(0.0, 0.0, 0.0), steps=6):
-    """A tapering spike from a round base to a tip, optionally bent sideways."""
-    sections = []
-    for i in range(steps + 1):
-        t = i / steps
-        c = add(lerp(base, tip, t), mul(bend, sin(pi * t) * 0.5))
-        sections.append((c, max(radius * (1 - t) ** 0.9, 0.0008), max(radius * (1 - t) ** 0.9, 0.0008)))
-    return loft(sections, around)
-
-
-def box(centre, size, axes=None):
-    ax = axes or ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-    hx, hy, hz = size[0] / 2, size[1] / 2, size[2] / 2
-    corner = lambda i: add(centre, add(add(mul(ax[0], hx if i & 1 else -hx), mul(ax[1], hy if i & 2 else -hy)), mul(ax[2], hz if i & 4 else -hz)))
-    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
-    tris = []
-    for a, b, c, d in faces:
-        tris += [(corner(a), corner(b), corner(c)), (corner(a), corner(c), corner(d))]
-    return tris
-
-# --- silhouettes ----------------------------------------------------------------
-
-PX = 1500.0   # raster pixels per metre
-
-
-def outline(tris, view):
-    """The outer contour of a solid seen in a view, as page points (metres)."""
-    flat = [tuple(project(p, view) for p in t) for t in tris]
-    xs = [p[0] for t in flat for p in t]
-    ys = [p[1] for t in flat for p in t]
-    x0, y1 = min(xs) - 0.01, max(ys) + 0.01
-    w = int((max(xs) + 0.01 - x0) * PX) + 3
-    h = int((y1 - min(ys) + 0.01) * PX) + 3
-    image = Image.new("L", (w, h), 0)
-    draw = ImageDraw.Draw(image)
-    for t in flat:
-        draw.polygon([((p[0] - x0) * PX, (y1 - p[1]) * PX) for p in t], fill=255, outline=255)
-    pixels = image.load()
-    inside = lambda x, y: 0 <= x < w and 0 <= y < h and pixels[x, y] > 127
-    # largest blob only: start from the column through the bounding box centre
-    start = None
-    for y in range(h):
-        for x in range(w):
-            if inside(x, y):
-                start = (x, y)
-                break
-        if start:
-            break
-    if start is None:
-        return []
-    contour = trace(inside, start)
-    return [(x0 + x / PX, y1 - y / PX) for x, y in contour]
 
 
 def trace(inside, start):
@@ -247,13 +120,6 @@ def curves(points, corner=40.0):
         cmds.append(("C", [(b[0] + t0[0], b[1] + t0[1]), (c[0] - t1[0], c[1] - t1[1]), c]))
     cmds.append(("Z", []))
     return cmds
-
-
-def silhouette(tris, view, eps=0.0009):
-    raw = outline(tris, view)
-    if len(raw) < 3:
-        return None
-    return ccw(simplify(raw, eps))
 
 
 def extremes(points):

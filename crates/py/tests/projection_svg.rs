@@ -119,7 +119,7 @@ fn complete_svg_character_roundtrip_retains_bindings_masks_marks_order_and_sourc
     let source = format!(
         r#"import sys
 sys.path.insert(0,{:?})
-from kai import PARENTS,MAIN,pages
+from ren import PARENTS,MAIN,pages
 PROJECTIONS=pages(MAIN)
 from mavian import *
 from pathlib import Path

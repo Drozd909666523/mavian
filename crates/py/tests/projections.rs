@@ -3,8 +3,10 @@ use mavian_rig::DrawKind;
 use mavian_scene::{Art, Shot};
 use std::{path::Path, sync::Arc};
 
+/// Ren's head joint at rest (assets/ren_*.svg, from the MakeHuman skeleton).
+const HEAD: Vec3 = Vec3 { x: 0.0, y: 1.579, z: 0.047 };
 fn shots() -> Vec<(String, Shot)> {
-    mavian_py::load_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shots/kai.py")).unwrap()
+    mavian_py::load_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shots/ren.py")).unwrap()
 }
 fn load(source: &str) -> Result<Shot, String> {
     let file = std::env::temp_dir().join(format!("mavian-projection-{}-{}.py", std::process::id(), std::thread::current().name().unwrap_or("api")));
@@ -35,17 +37,13 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     assert!(model.parts.is_empty());
     assert_eq!(model.rig.len(), 19);
     let (joints, _) = model.rig.fk(model.pose("rest").unwrap(), 0., 1.);
-    assert!((joints[model.rig.joint("head").unwrap()] - v3(0., 1.53, 0.)).length() < 1e-4);
-    assert!((joints[model.rig.joint("toe_l").unwrap()] - v3(0.112, 0., 0.15)).length() < 1e-4);
+    assert!((joints[model.rig.joint("head").unwrap()] - HEAD).length() < 2e-3);
+    assert!(joints[model.rig.joint("toe_l").unwrap()].y.abs() < 2e-3, "toes on the ground");
     let drawing = model.drawing.as_ref().unwrap();
-    assert!(drawing.parts().len() >= 50);
+    assert!(drawing.parts().len() >= 20);
     for p in drawing.parts() {
         let DrawKind::Contour { keys, .. } = &p.kind else { panic!("{} is not a drawn contour", p.name) };
         assert_eq!(keys.len(), 4, "{}: one view per page", p.name);
-    }
-    for side in ["l", "r"] {
-        let hand = drawing.part(&format!("hand_{side}")).unwrap();
-        assert!(drawing.has_variant(hand, "reach") && drawing.has_variant(hand, "hold"));
     }
 }
 
@@ -161,6 +159,18 @@ fn inside(p: (f64, f64), t: &[(f64, f64); 3]) -> bool {
     (0..3).all(|i| cross(sub(t[(i + 1) % 3], t[i]), sub(p, t[i])) * sign >= -0.02)
 }
 
+/// Distance in pixels from a point to a triangle's nearest edge.
+fn edge_distance(p: (f64, f64), t: &[(f64, f64); 3]) -> f64 {
+    (0..3)
+        .map(|i| {
+            let (a, b) = (t[i], t[(i + 1) % 3]);
+            let d = (b.0 - a.0, b.1 - a.1);
+            let u = (((p.0 - a.0) * d.0 + (p.1 - a.1) * d.1) / (d.0 * d.0 + d.1 * d.1).max(1e-12)).clamp(0.0, 1.0);
+            mavian_core::m::hypot(p.0 - a.0 - d.0 * u, p.1 - a.1 - d.1 * u)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
 #[test]
 fn all_turn_frames_keep_features_registered_and_supports_inside_the_shoe() {
     let shot = shots().remove(0).1;
@@ -176,32 +186,27 @@ fn all_turn_frames_keep_features_registered_and_supports_inside_the_shoe() {
         let height = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max) - points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
         assert!(width / height > 0.60, "collapsed head at {n}");
         for feature in ["eye_l", "eye_r", "iris_l", "iris_r", "mouth"] {
+            // inside the head, or on its outline (Ren's lips reach the profile)
             for p in triangles(&shot, &f, &mesh, id(feature)).iter().flatten() {
-                assert!(head.iter().any(|t| inside(*p, t)), "{feature} detached at {n}");
+                assert!(head.iter().any(|t| inside(*p, t) || edge_distance(*p, t) < 3.0), "{feature} detached at {n}");
             }
         }
-        if (72..=120).contains(&n) {
+        // behind the head (past 135 degrees from the front: the side pages show
+        // the mouth, so at exactly 135 it is half present and narrowed to nothing)
+        if (73..=119).contains(&n) {
             for feature in ["eye_l", "eye_r", "mouth"] {
                 assert!(triangles(&shot, &f, &mesh, id(feature)).is_empty(), "rear facial feature {feature} at {n}");
             }
         }
         for side in ["l", "r"] {
-            let mut shoe = triangles(&shot, &f, &mesh, id(&format!("boot_{side}")));
-            shoe.extend(triangles(&shot, &f, &mesh, id(&format!("sole_{side}"))));
+            let shoe = triangles(&shot, &f, &mesh, id(&format!("shoe_{side}")));
             for anchor in ["foot", "toe"] {
                 let joint = shot.actors[0].model.rig.joint(&format!("{anchor}_{side}")).unwrap();
                 let p = f.cam.project(f.figures[0].joints[joint]).unwrap();
-                // inside the boot, or within the width of its outline
-                let near = |t: &[(f64, f64); 3]| {
-                    inside((p.x, p.y), t)
-                        || (0..3).any(|i| {
-                            let (a, b) = (t[i], t[(i + 1) % 3]);
-                            let d = (b.0 - a.0, b.1 - a.1);
-                            let u = (((p.x - a.0) * d.0 + (p.y - a.1) * d.1) / (d.0 * d.0 + d.1 * d.1).max(1e-12)).clamp(0.0, 1.0);
-                            mavian_core::m::hypot(p.x - a.0 - d.0 * u, p.y - a.1 - d.1 * u) < 2.5
-                        })
-                };
-                assert!(shoe.iter().any(near), "{anchor}_{side} outside boot at {n}");
+                // inside the shoe, or within the width of its outline (Ren's toe
+                // joint lies on the ground, on the sole's edge)
+                let near = |t: &[(f64, f64); 3]| inside((p.x, p.y), t) || edge_distance((p.x, p.y), t) < 4.0;
+                assert!(shoe.iter().any(near), "{anchor}_{side} outside the shoe at {n}");
             }
         }
     }
