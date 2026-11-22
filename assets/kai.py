@@ -28,7 +28,7 @@ def poses(model):
         "relaxed": model.pose("rest", arm=(0, -18)),
         "wave": model.pose("rest", arm_l=(0, 120), elbow_l=(0, 80), arm_r=(0, -18)),
         "guard": model.pose("rest", arm=(0, 75), elbow=(0, 120)),
-        "crouch": model.pose("rest", spine=-14, leg=(38, 0), knee=-70, foot=32, arm=(-25, -12), elbow=40),
+        "crouch": model.pose("rest", spine=14, leg=(38, 0), knee=70, foot=-32, arm=(25, -12), elbow=40),
         "carry": model.pose("rest", arm_r=(28, 10), elbow_r=70),
     })
 

@@ -50,6 +50,25 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
 }
 
 #[test]
+fn drawn_characters_flex_like_the_built_in_models() {
+    // positive pitch flexes: the hip and the elbow forwards, the knee backwards,
+    // as on the stick figure and the mannequin
+    let shot = shots().remove(0).1;
+    let model = &shot.actors[0].model;
+    let rig = &model.rig;
+    let pose = rig.pose().set("leg", (38.0, 0.0)).set("knee", 70.0).set("arm", (25.0, 0.0)).set("elbow", 40.0).build().unwrap();
+    let (rest, _) = rig.fk(model.pose("rest").unwrap(), 0., 1.);
+    let (posed, _) = rig.fk(&pose, 0., 1.);
+    let at = |p: &[Vec3], j: &str| p[rig.joint(j).unwrap()];
+    for s in ["l", "r"] {
+        assert!(at(&posed, &format!("knee_{s}")).z > at(&rest, &format!("knee_{s}")).z + 0.15, "the hip flexes forwards");
+        assert!(at(&posed, &format!("foot_{s}")).z < at(&posed, &format!("knee_{s}")).z - 0.15, "the knee bends backwards");
+        assert!(at(&posed, &format!("elbow_{s}")).z > at(&rest, &format!("elbow_{s}")).z + 0.05, "the shoulder flexes forwards");
+        assert!(at(&posed, &format!("hand_{s}")).z > at(&posed, &format!("elbow_{s}")).z + 0.05, "the elbow flexes forwards");
+    }
+}
+
+#[test]
 fn pages_reproduce_their_drawings_and_their_draw_order() {
     let mut shot = load(INPUT).unwrap();
     let model = &shot.actors[0].model;

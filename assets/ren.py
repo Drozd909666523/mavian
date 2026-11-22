@@ -30,9 +30,9 @@ def poses(model):
         "relaxed": model.pose("rest", arm=(0, -14)),
         "wave": model.pose("rest", arm_l=(0, 120), elbow_l=(0, 80), arm_r=(0, -14)),
         "guard": model.pose("rest", arm=(0, 75), elbow=(0, 120)),
-        "crouch": model.pose("rest", spine=-14, leg=(38, 0), knee=-70, foot=32, arm=(-25, -12), elbow=40),
+        "crouch": model.pose("rest", spine=14, leg=(38, 0), knee=70, foot=-32, arm=(25, -12), elbow=40),
         "look": model.pose("rest", neck=(0, 0, 20), head=(12, 0, 25)),
-        "bow": model.pose("rest", spine=25, chest=15, arm=(20, 0)),
+        "bow": model.pose("rest", spine=25, chest=15, arm=(-20, 0)),
     })
 
 

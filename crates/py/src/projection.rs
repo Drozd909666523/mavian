@@ -304,6 +304,14 @@ pub(super) fn from_projections(
         } else {
             0.
         };
+        // The built-in models' convention: a positive pitch flexes, forwards at
+        // the shoulder, elbow, wrist and hip, backwards at the knee. Joints of a
+        // drawn character follow it by name, so model.pose(leg=38, knee=70)
+        // crouches every model alike (with +1 a hanging bone swung backwards).
+        let base = name.trim_end_matches("_l").trim_end_matches("_r");
+        if joint.side != 0.0 && matches!(base, "arm" | "elbow" | "hand" | "leg") {
+            joint.pitch_sign = -1.0;
+        }
         joints.push(joint);
         built.insert(name);
     }
