@@ -247,7 +247,7 @@ def support_marks(points, count):
         # leaving room for the remaining marks
         lo, hi = order[-1] + gap, n - (count - k) * gap
         if hi < lo:
-            raise ValueError("outline too short for its marks")
+            return {}   # too short to mark (a sliver); a page the model reads then fails to load, naming it
         order.append(lo + int(np.argmax(pts[lo:hi + 1] @ np.array([np.cos(a), np.sin(a)]))))
     return {f"s{k:02d}": tuple(pts[o]) for k, o in enumerate(order)}
 
