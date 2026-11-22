@@ -59,7 +59,7 @@ def main():
     fov = 2 * math.degrees(math.atan(1600 / PX / 2 / DISTANCE))
     for pose in poses:
         posed = "" if pose == "rest" else f", poses=keys({{0: {pose!r}, 4: {pose!r}}})"
-        shot = out / "views.py"
+        shot = out / f"{name}-sheet.py"   # the engine renders it to out/<name>-sheet
         shot.write_text(
             "import sys\n"
             f"sys.path.insert(0, {str(ROOT / 'assets')!r})\n"
@@ -82,7 +82,7 @@ def main():
             png = out / "truth.png"
             subprocess.run(["rsvg-convert", "-w", str(W), "-h", str(H), "-b", "#f5f0e6", str(svg), "-o", str(png)], check=True)
             truth = np.asarray(Image.open(png).convert("RGB"))
-            engine = np.asarray(Image.open(ROOT / "out" / "views" / "png" / f"{k:04d}.png").convert("RGB"))[:H, 20:20 + W]
+            engine = np.asarray(Image.open(ROOT / "out" / f"{name}-sheet" / "png" / f"{k:04d}.png").convert("RGB"))[:H, 20:20 + W]
             # the engine stands a posed figure on the ground: move the truth onto it
             mt, me = figure_mask(truth, PAPER), figure_mask(engine, PAPER)
             jt, it = np.nonzero(mt)

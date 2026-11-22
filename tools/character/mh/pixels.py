@@ -89,7 +89,7 @@ def main():
     names = list(model.drawing_parts)
     count = int(round(360 / step))
     # the engine's frames: frame k faces k * step, seen as page yaw -k * step
-    shot = pics / "turn.py"
+    shot = pics / f"{recipe['name']}-pixels.py"   # the engine renders it to out/<name>-pixels
     fov = 2 * math.degrees(math.atan(H / PX / 2 / DISTANCE))
     posed = f", poses=keys({{0: {pose!r}, {count}: {pose!r}}})" if pose else ""
     shot.write_text(
@@ -102,7 +102,7 @@ def main():
         f" size=({W}, {H}), fps=1, length={count}, draw_on=1, ground=Ground(grid=False), style=Style(boil=0, pressure=0))\n")
     subprocess.run([str(ROOT / "target" / "release" / "mavian"), "render", str(shot),
                     "--layers", "ids", "--no-video"], check=True, stdout=subprocess.DEVNULL)
-    frames = ROOT / "out" / "turn" / "png"
+    frames = ROOT / "out" / f"{recipe['name']}-pixels" / "png"
     solids, joints = pages.load(recipe, pose)
     colours = palette(len(names))
     fills = [recipe["pages"]["parts"].get(n, {}).get("fill", n) for n in names]
