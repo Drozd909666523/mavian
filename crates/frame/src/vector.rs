@@ -467,6 +467,9 @@ pub(super) fn draw(
                         }
                     }
                 }
+                if bind.len() > 1 || !shape.follow.is_empty() {
+                    mavian_rig::soften_new_corners(&mut points, &shape.points, shape.closed);
+                }
                 let shift = if part.style.anchor_depth { shift + shape.lift * scale } else { shift };
                 let depth = |p: Point2| layer_depth(p) - shift;
                 if anchors.iter().chain(layer_anchors).any(|a| a.depth - shift <= f.cam.near) {

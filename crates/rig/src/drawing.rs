@@ -329,6 +329,78 @@ impl FollowedBone {
     }
 }
 
+/// Soften corners that posing made: wherever the placed outline turns more
+/// sharply than the drawing at the same place (a kink under a bent elbow, a
+/// spike where a shirt follows an arm), the point moves towards its
+/// neighbours, a little at a time, until the turn is no sharper than drawn
+/// plus a tolerance. Corners the artist drew (a cuff, a collar) turn as sharply
+/// on the page and stay. `rest` are the same samples on the page (y up).
+pub fn soften_new_corners(placed: &mut [Point2], rest: &[Point2], closed: bool) {
+    // turns are measured over SPAN samples each way (samples are ~3 mm apart
+    // on the page), so sample noise does not count as a corner
+    const SPAN: usize = 3;
+    /// how much sharper than drawn a turn may get before it is softened
+    const TOLERANCE: f64 = 0.2; // radians, 11 degrees
+    /// a turn below this is never a corner
+    const FLOOR: f64 = 0.35; // radians, 20 degrees
+    const ROUNDS: usize = 12;
+    let n = placed.len();
+    if n < 2 * SPAN + 3 || rest.len() != n {
+        return;
+    }
+    let turn = |p: &[Point2], i: usize| -> Option<f64> {
+        let (a, b) = if closed {
+            ((i + n - SPAN) % n, (i + SPAN) % n)
+        } else {
+            if i < SPAN || i + SPAN >= n {
+                return None;
+            }
+            (i - SPAN, i + SPAN)
+        };
+        let u = (p[i].0 - p[a].0, p[i].1 - p[a].1);
+        let v = (p[b].0 - p[i].0, p[b].1 - p[i].1);
+        Some(m::atan2(u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1).abs())
+    };
+    let drawn: Vec<Option<f64>> = (0..n).map(|i| turn(rest, i)).collect();
+    // a corner spans several samples: soften its whole neighbourhood, with
+    // weights falling off over REACH samples each way
+    const REACH: usize = 6;
+    let at = |i: isize| -> Option<usize> {
+        if closed {
+            Some(i.rem_euclid(n as isize) as usize)
+        } else {
+            (i >= 0 && (i as usize) < n).then_some(i as usize)
+        }
+    };
+    for _ in 0..ROUNDS {
+        let before = placed.to_vec();
+        let flagged: Vec<usize> = (0..n)
+            .filter(|&i| matches!((turn(&before, i), drawn[i]), (Some(now), Some(was)) if now > FLOOR && now > was + TOLERANCE))
+            .collect();
+        if flagged.is_empty() {
+            break;
+        }
+        // how strongly each sample is pulled towards its neighbours' mean
+        let mut pull = vec![0.0f64; n];
+        for &i in &flagged {
+            for k in -(REACH as isize)..=REACH as isize {
+                if let Some(j) = at(i as isize + k) {
+                    let t = 1.0 - k.unsigned_abs() as f64 / (REACH as f64 + 1.0);
+                    pull[j] = pull[j].max(0.5 * t);
+                }
+            }
+        }
+        for j in 0..n {
+            if pull[j] <= 0.0 {
+                continue;
+            }
+            let (Some(a), Some(b)) = (at(j as isize - 1), at(j as isize + 1)) else { continue };
+            let mean = ((before[a].0 + before[b].0) * 0.5, (before[a].1 + before[b].1) * 0.5);
+            placed[j] = (before[j].0 + (mean.0 - before[j].0) * pull[j], before[j].1 + (mean.1 - before[j].1) * pull[j]);
+        }
+    }
+}
+
 /// A share `k` (0..1) of a rotation: the same axis, `k` times the angle.
 pub fn partial_rotation(r: &Mat3, k: f64) -> Mat3 {
     let a = r.0;
@@ -852,8 +924,15 @@ pub struct Anchor {
 }
 
 /// Skin a chain part's outline from its rest bones (page coordinates, y up)
-/// onto projected joints (screen coordinates, y down; each with its scale):
-/// every point follows the bones near it, weighted by inverse distance.
+/// onto projected joints (screen coordinates, y down; each with its scale).
+///
+/// Every bone maps the page onto the screen by its own linear map (turned,
+/// stretched along the bone as it foreshortens, scaled across it). A point
+/// near several bones blends them by inverse distance, but the maps are blended
+/// as turn and stretch, not as positions: a point by an elbow turns about the
+/// joint by an angle between the two bones' and keeps its distance from it, so
+/// a bent limb keeps its thickness instead of pinching on the inside (blending
+/// positions collapses towards the joint, more the sharper the bend).
 pub fn skin(points: &[Point2], bones: &[Point2], anchors: &[Anchor], scale: f64) -> Vec<Point2> {
     let length = |a: Point2| m::hypot(a.0, a.1);
     let sub = |a: Point2, b: Point2| (a.0 - b.0, a.1 - b.1);
@@ -864,32 +943,89 @@ pub fn skin(points: &[Point2], bones: &[Point2], anchors: &[Anchor], scale: f64)
         let xs = o.scale * scale;
         return points.iter().map(|p| (o.x + (p.0 - bones[0].0) * xs, o.y - (p.1 - bones[0].1) * xs)).collect();
     }
+    // per bone: rest start, direction and length; screen start and direction;
+    // and its linear map with the page's y flipped out, as a turn and a
+    // symmetric stretch (polar decomposition)
+    struct Bone {
+        a: Point2,
+        dir: Point2,
+        len: f64,
+        qa: Anchor,
+        e: Point2,
+        turn: f64,
+        stretch: [[f64; 2]; 2],
+    }
+    let bones_maps: Vec<Bone> = segments
+        .iter()
+        .map(|&s| {
+            let (a, z) = (bones[s], bones[s + 1]);
+            let d = sub(z, a);
+            let len = length(d);
+            let dir = (d.0 / len, d.1 / len);
+            let (qa, qz) = (anchors[s], anchors[s + 1]);
+            let e = (qz.x - qa.x, qz.y - qa.y);
+            let el = length(e);
+            let n = if el > 1e-9 { (e.1 / el, -e.0 / el) } else { (-1.0, 0.0) };
+            // the map r -> e (r.dir)/len + n xs (r.perp), with perp = (-dir.1, dir.0)
+            // and xs the mean scale along the bone; then the page's y flipped
+            let xs = (qa.scale + qz.scale) * 0.5 * scale;
+            let perp = (-dir.1, dir.0);
+            let col = |k: usize| {
+                let (dk, pk) = if k == 0 { (dir.0, perp.0) } else { (dir.1, perp.1) };
+                (e.0 / len * dk + n.0 * xs * pk, e.1 / len * dk + n.1 * xs * pk)
+            };
+            let (c0, c1) = (col(0), col(1));
+            let (m00, m10, m01, m11) = (c0.0, c0.1, -c1.0, -c1.1);
+            let turn = m::atan2(m10 - m01, m00 + m11);
+            let (s_, c_) = m::sin_cos(turn);
+            let stretch = [[c_ * m00 + s_ * m10, c_ * m01 + s_ * m11], [-s_ * m00 + c_ * m10, -s_ * m01 + c_ * m11]];
+            Bone { a, dir, len, qa, e, turn, stretch }
+        })
+        .collect();
     points
         .iter()
         .map(|&p| {
-            let mut sum = (0.0, 0.0);
+            // weights by distance to each bone, and each bone's nearest point to p
+            // (its pivot) on the page and on the screen
             let mut total = 0.0;
-            for &s in &segments {
-                let (a, z) = (bones[s], bones[s + 1]);
-                let d = sub(z, a);
-                let len = length(d);
-                let dir = (d.0 / len, d.1 / len);
-                let rel = sub(p, a);
-                let u = dot(rel, dir) / len;
-                let v = dir.0 * rel.1 - dir.1 * rel.0;
+            let mut pivot = (0.0, 0.0);
+            let mut moved = (0.0, 0.0);
+            let mut stretch = [[0.0; 2]; 2];
+            let mut weights = Vec::with_capacity(bones_maps.len());
+            for b in &bones_maps {
+                let rel = sub(p, b.a);
+                let u = dot(rel, b.dir) / b.len;
                 let c = u.clamp(0.0, 1.0);
-                let distance = length(sub(p, (a.0 + d.0 * c, a.1 + d.1 * c)));
-                let w = 1.0 / m::powi(distance + 0.004, 4);
-                let (qa, qz) = (anchors[s], anchors[s + 1]);
-                let e = (qz.x - qa.x, qz.y - qa.y);
-                let el = length(e);
-                let n = if el > 1e-9 { (e.1 / el, -e.0 / el) } else { (-1.0, 0.0) };
-                let xs = (qa.scale + (qz.scale - qa.scale) * c) * scale;
-                let q = (qa.x + e.0 * u + n.0 * v * xs, qa.y + e.1 * u + n.1 * v * xs);
-                sum = (sum.0 + q.0 * w, sum.1 + q.1 * w);
+                let foot = (b.a.0 + b.dir.0 * b.len * c, b.a.1 + b.dir.1 * b.len * c);
+                let w = 1.0 / m::powi(length(sub(p, foot)) + 0.004, 4);
+                let at = (b.qa.x + b.e.0 * c, b.qa.y + b.e.1 * c);
+                pivot = (pivot.0 + foot.0 * w, pivot.1 + foot.1 * w);
+                moved = (moved.0 + at.0 * w, moved.1 + at.1 * w);
+                for (r, row) in stretch.iter_mut().enumerate() {
+                    for (k, v) in row.iter_mut().enumerate() {
+                        *v += b.stretch[r][k] * w;
+                    }
+                }
+                weights.push(w);
                 total += w;
             }
-            (sum.0 / total, sum.1 / total)
+            let pivot = (pivot.0 / total, pivot.1 / total);
+            let moved = (moved.0 / total, moved.1 / total);
+            for row in &mut stretch {
+                for v in row.iter_mut() {
+                    *v /= total;
+                }
+            }
+            // the turns blend as angles about the most weighted bone's
+            let heaviest = weights.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i);
+            let base = bones_maps[heaviest].turn;
+            let wrap = |x: f64| (x + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI) - std::f64::consts::PI;
+            let turn = base + bones_maps.iter().zip(&weights).map(|(b, w)| wrap(b.turn - base) * w).sum::<f64>() / total;
+            let (s, c) = m::sin_cos(turn);
+            // r on the page, y flipped, stretched, then turned
+            let r = (p.0 - pivot.0, -(p.1 - pivot.1));
+            let st = (stretch[0][0] * r.0 + stretch[0][1] * r.1, stretch[1][0] * r.0 + stretch[1][1] * r.1);
+            (moved.0 + c * st.0 - s * st.1, moved.1 + s * st.0 + c * st.1)
         })
         .collect()
 }

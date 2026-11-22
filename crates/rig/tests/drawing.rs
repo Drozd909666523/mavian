@@ -151,3 +151,39 @@ fn a_share_of_a_rotation_keeps_its_axis_and_scales_its_angle() {
     let p = q * v3(1.0, 0.0, 0.0);
     assert!(p.y.abs() < 1e-9 && (p.x.abs() < 1e-9) && (p.z.abs() - 1.0).abs() < 1e-9);
 }
+
+#[test]
+fn a_bent_limb_keeps_its_thickness_at_the_joint() {
+    use mavian_rig::{Anchor, skin};
+    // a straight limb 2 long, 0.2 thick, bones along y; bent 90 degrees at the middle
+    let bones = vec![(0.0, 2.0), (0.0, 1.0), (0.0, 0.0)];
+    let anchors = vec![Anchor { x: 0.0, y: -2.0, scale: 1.0 }, Anchor { x: 0.0, y: -1.0, scale: 1.0 }, Anchor { x: 1.0, y: -1.0, scale: 1.0 }];
+    // points on both sides of the joint, 0.1 from the axis
+    let points = vec![(0.1, 1.0), (-0.1, 1.0)];
+    let placed = skin(&points, &bones, &anchors, 1.0);
+    let joint = (0.0, -1.0);
+    for q in placed {
+        let r = mavian_core::m::hypot(q.0 - joint.0, q.1 - joint.1);
+        assert!((r - 0.1).abs() < 1e-6, "a point beside the joint stays 0.1 from it (blended positions pinch to 0.07)");
+    }
+}
+
+#[test]
+fn only_corners_that_posing_made_are_softened() {
+    use mavian_rig::soften_new_corners;
+    // a square drawn with sharp corners stays square
+    let mut square: Vec<(f64, f64)> = Vec::new();
+    for k in 0..40 {
+        let t = k as f64 / 10.0;
+        square.push(match k / 10 { 0 => (t, 0.0), 1 => (1.0, t - 1.0), 2 => (3.0 - t, 1.0), _ => (0.0, 4.0 - t) });
+    }
+    let mut placed = square.clone();
+    soften_new_corners(&mut placed, &square, true);
+    assert_eq!(placed, square, "drawn corners stay");
+    // a straight line drawn smooth, placed with a kink, gets softer
+    let line: Vec<(f64, f64)> = (0..30).map(|k| (k as f64 * 0.1, 0.0)).collect();
+    let mut kinked: Vec<(f64, f64)> = line.iter().map(|p| (p.0, if p.0 > 1.45 { (p.0 - 1.5) * 1.5 } else { 0.0 })).collect();
+    let before = kinked.clone();
+    soften_new_corners(&mut kinked, &line, false);
+    assert!(kinked[15].1 > before[15].1 + 1e-4, "the kink's apex moves towards its neighbours");
+}
