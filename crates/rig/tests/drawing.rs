@@ -131,3 +131,23 @@ fn invalid_parts_fail_before_rendering() {
     assert!(Drawing::new(vec![ribbon], Vec::new(), &r).is_err());
     assert!(Drawing::new(vec![part(vec![Key::new(0.0, 0.0, Some(square(0.5)))])], vec![("box".into(), "box".into())], &r).is_err());
 }
+
+#[test]
+fn a_share_of_a_rotation_keeps_its_axis_and_scales_its_angle() {
+    use mavian_core::{Mat3, v3};
+    use mavian_rig::partial_rotation;
+    let r = Mat3::rot_z(150.0) * Mat3::rot_x(30.0);
+    let close = |a: &Mat3, b: &Mat3| a.0.iter().flatten().zip(b.0.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-9);
+    assert!(close(&partial_rotation(&r, 0.0), &Mat3::IDENT));
+    assert!(close(&partial_rotation(&r, 1.0), &r));
+    let half = partial_rotation(&r, 0.5);
+    assert!(close(&(half * half), &r), "two halves make the whole turn");
+    let back = partial_rotation(&r, -1.0);
+    assert!(close(&(back * r), &Mat3::IDENT), "a negative share turns back");
+    // a half turn still has an axis
+    let flip = Mat3::rot_y(180.0);
+    let q = partial_rotation(&flip, 0.5);
+    assert!(close(&(q * q), &flip));
+    let p = q * v3(1.0, 0.0, 0.0);
+    assert!(p.y.abs() < 1e-9 && (p.x.abs() < 1e-9) && (p.z.abs() - 1.0).abs() < 1e-9);
+}

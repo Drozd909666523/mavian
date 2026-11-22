@@ -6,7 +6,7 @@
 //! may be absent. A part is bound to one joint (it follows that joint) or to a
 //! chain of joints (it bends with the chain, like one drawn limb).
 use crate::{ModelError, Rig, shape};
-use mavian_core::{Fingerprint, StableHasher, m};
+use mavian_core::{Fingerprint, Mat3, StableHasher, Vec3, m};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -200,10 +200,26 @@ pub struct DrawStyle {
     /// behind the head goes behind the face, a face turning away goes under
     /// the hair. Off by default: hand-drawn pages are ordered by the artist.
     pub anchor_depth: bool,
+    /// Joints of other chains this part partly follows near them: the shirt's
+    /// shoulder with a raised arm, the jeans' top with a bent leg.
+    pub follow: Vec<Follow>,
+}
+
+/// A part following a joint it is not bound to, near that joint: within
+/// `radius` (metres at actor scale 1) of the joint at rest, a point turns
+/// with the joint (relative to the joint's parent) by up to `strength` (0..1)
+/// of its turn, in 3D about the joint, fading smoothly to nothing at the radius.
+/// A negative strength holds back: a sleeve bound to the arm keeps its top with
+/// the shirt by turning back a share of the arm's turn near the shoulder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Follow {
+    pub joint: String,
+    pub radius: f64,
+    pub strength: f64,
 }
 impl Default for DrawStyle {
     fn default() -> Self {
-        Self { fill: Some(Paint::Paper), line: 0.6, depth: 0.0, layer: None, clip: None, root: None, grip: false, foreshorten: 0.0, anchor_depth: false }
+        Self { fill: Some(Paint::Paper), line: 0.6, depth: 0.0, layer: None, clip: None, root: None, grip: false, foreshorten: 0.0, anchor_depth: false, follow: Vec::new() }
     }
 }
 #[derive(Clone, Debug)]
@@ -262,6 +278,9 @@ struct PreparedKey {
 struct Prepared {
     closed: bool,
     anchor: Option<[f64; 3]>,
+    /// followed joints: (joint, parent, rest turn, the joint's offset from the
+    /// first bound joint in the view joint's frame, radius, strength)
+    follow: Vec<FollowRest>,
     keys: Vec<PreparedKey>,
     /// per-sample offsets of each shape channel
     morphs: BTreeMap<String, Vec<Point2>>,
@@ -283,6 +302,55 @@ pub struct Shape<'a> {
     /// How far the part's 3D anchor sits towards the camera from its joint,
     /// metres at actor scale 1 (0 without an anchor); see DrawStyle::anchor_depth.
     pub lift: f64,
+    /// Followed bones in this view (see DrawStyle::follow): joint, child,
+    /// their rest positions in the outline's coordinates, radius, strength.
+    pub follow: Vec<FollowedBone>,
+}
+
+/// A joint a part partly follows, as seen in one view.
+#[derive(Clone, Debug)]
+pub struct FollowedBone {
+    pub joint: usize,
+    /// the joint's parent: the part follows the joint's turn relative to it
+    pub parent: Option<usize>,
+    /// rest rotations, joint^T * parent: the turn at rest, taken out
+    pub rest_turn: Mat3,
+    /// the joint at rest in the outline's coordinates
+    pub at: Point2,
+    pub radius: f64,
+    pub strength: f64,
+}
+impl FollowedBone {
+    /// How much a point of the outline (rest coordinates) follows: the
+    /// strength, fading smoothly to nothing at the radius.
+    pub fn weight(&self, p: Point2) -> f64 {
+        let t = (1.0 - m::hypot(p.0 - self.at.0, p.1 - self.at.1) / self.radius).clamp(0.0, 1.0);
+        self.strength * t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// A share `k` (0..1) of a rotation: the same axis, `k` times the angle.
+pub fn partial_rotation(r: &Mat3, k: f64) -> Mat3 {
+    let a = r.0;
+    let cos = ((a[0][0] + a[1][1] + a[2][2] - 1.0) * 0.5).clamp(-1.0, 1.0);
+    let angle = m::acos(cos);
+    if angle < 1e-9 {
+        return Mat3::IDENT;
+    }
+    let mut axis = Vec3 { x: a[2][1] - a[1][2], y: a[0][2] - a[2][0], z: a[1][0] - a[0][1] };
+    if axis.length() < 1e-6 {
+        // a half turn: the axis is the longest column of (r + I)
+        let cols = [Vec3 { x: a[0][0] + 1.0, y: a[1][0], z: a[2][0] }, Vec3 { x: a[0][1], y: a[1][1] + 1.0, z: a[2][1] }, Vec3 { x: a[0][2], y: a[1][2], z: a[2][2] + 1.0 }];
+        axis = cols.into_iter().max_by(|p, q| p.length().total_cmp(&q.length())).unwrap();
+    }
+    let n = axis.norm();
+    let (s, c) = m::sin_cos(angle * k);
+    let t = 1.0 - c;
+    Mat3([
+        [t * n.x * n.x + c, t * n.x * n.y - s * n.z, t * n.x * n.z + s * n.y],
+        [t * n.x * n.y + s * n.z, t * n.y * n.y + c, t * n.y * n.z - s * n.x],
+        [t * n.x * n.z - s * n.y, t * n.y * n.z + s * n.x, t * n.z * n.z + c],
+    ])
 }
 impl Shape<'_> {
     /// The outline skinned onto projected joints (see 'skin').
@@ -360,6 +428,8 @@ fn grid_weights(keys: &[(f64, f64)], yaw: f64, pitch: f64) -> Vec<(usize, f64)> 
     out.retain(|(_, w)| *w > 0.0);
     out
 }
+
+type FollowRest = (usize, Option<usize>, Mat3, [f64; 3], f64, f64);
 
 /// Can each view of a chain be skinned on its own? Only for a limb: thin
 /// around its bones (a wide part such as a torso would swing its far edges
@@ -471,7 +541,17 @@ impl Prepared {
                 }
             }
         }
-        Some(Shape { points, closed: self.closed, bones, order: key.order, over: &key.over, keyed, lift })
+        let follow = self
+            .follow
+            .iter()
+            .map(|&(joint, parent, rest_turn, v, radius, strength)| {
+                let (r, u) = view_basis(yaw, pitch);
+                let o = bones.first().copied().unwrap_or((0.0, 0.0));
+                let at = (o.0 + v[0] * r[0] + v[1] * r[1] + v[2] * r[2], o.1 + v[0] * u[0] + v[1] * u[1] + v[2] * u[2]);
+                FollowedBone { joint, parent, rest_turn, at, radius, strength }
+            })
+            .collect();
+        Some(Shape { points, closed: self.closed, bones, order: key.order, over: &key.over, keyed, lift, follow })
     }
 }
 
@@ -578,6 +658,13 @@ impl Drawing {
             if p.style.layer.as_ref().is_some_and(String::is_empty) {
                 return Err(ModelError(format!("{what}: layer names must be nonempty")));
             }
+            for f in &p.style.follow {
+                let j = rig.joint(&f.joint).map_err(|_| ModelError(format!("{what}: follows unknown joint '{}'", f.joint)))?;
+                if !f.radius.is_finite() || f.radius <= 0.0 || f.radius > 2.0 || !f.strength.is_finite() || f.strength == 0.0 || f.strength.abs() > 1.0 {
+                    return Err(ModelError(format!("{what}: follow '{}' needs a radius in (0, 2] m and a strength in [-1, 1], not 0", f.joint)));
+                }
+                let _ = j;
+            }
             if let Some(name) = &p.style.clip {
                 let i = self.part(name).ok_or_else(|| ModelError(format!("{what}: unknown clip part '{name}'")))?;
                 if name == &p.name || self.parts[i].style.fill.is_none() {
@@ -673,8 +760,26 @@ fn prepare(part: &DrawPart, rig: &Rig) -> Result<Option<Prepared>, ModelError> {
         _ => None,
     };
     prepared.anchor = if bind.len() == 1 { anchor.or(derived) } else { None };
+    let frame = rots[*view];
+    let local = |j: usize| {
+        let d = joints[j] - joints[bind[0]];
+        [d.dot(frame.col(0)), d.dot(frame.col(1)), d.dot(frame.col(2))]
+    };
+    prepared.follow = part
+        .style
+        .follow
+        .iter()
+        .filter_map(|f| {
+            let j = rig.joint(&f.joint).ok()?;
+            let parent = rig.joints()[j].parent.as_deref().and_then(|p| rig.joint(p).ok());
+            let rest_turn = rots[j].transpose() * parent.map_or(Mat3::IDENT, |p| rots[p]);
+            Some((j, parent, rest_turn, local(j), f.radius, f.strength))
+        })
+        .collect();
     for (name, views) in variants {
-        prepared.variants.insert(name.clone(), prepare_views(&format!("{} '{name}'", part.name), views, &BTreeMap::new(), &rest_bones)?);
+        let mut v = prepare_views(&format!("{} '{name}'", part.name), views, &BTreeMap::new(), &rest_bones)?;
+        v.follow = prepared.follow.clone();
+        prepared.variants.insert(name.clone(), v);
     }
     Ok(Some(prepared))
 }
@@ -735,7 +840,7 @@ fn prepare_views(
             over: k.over.clone(),
         })
         .collect();
-    Ok(Prepared { closed: base_path.closed(), anchor: None, keys, morphs, variants: BTreeMap::new() })
+    Ok(Prepared { closed: base_path.closed(), anchor: None, follow: Vec::new(), keys, morphs, variants: BTreeMap::new() })
 }
 
 /// A projected joint for skinning: screen position (y down) and scale.

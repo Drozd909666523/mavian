@@ -375,12 +375,13 @@ impl PyModel {
         };
         let anchors: Vec<_> = bind.iter().map(|j| at(*j)).collect();
         Ok(d.shape(i, yaw, pitch, &std::collections::BTreeMap::new(), None).map(|s| {
-            let points = if bind.len() > 1 {
+            let points: Vec<(f64, f64)> = if bind.len() > 1 {
                 s.skinned(&anchors, 1.0)
             } else {
                 let o = s.bones.first().copied().unwrap_or((0.0, 0.0));
                 s.points.iter().map(|p| (p.0 - o.0, -(p.1 - o.1))).collect()
             };
+            // (at rest no joint has turned: followed joints move nothing)
             (joint, points.iter().map(|p| (p.0, -p.1)).collect())
         }))
     }

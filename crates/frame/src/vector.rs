@@ -429,7 +429,7 @@ pub(super) fn draw(
                 let anchors: Option<Vec<_>> = bind.iter().map(|j| f.cam.project(fig.joints[*j])).collect();
                 let Some(anchors) = anchors else { continue };
                 let origin = anchors[0];
-                let points: Vec<Point2> = if bind.len() > 1 {
+                let mut points: Vec<Point2> = if bind.len() > 1 {
                     let anchors: Vec<mavian_rig::Anchor> = anchors.iter().map(|a| mavian_rig::Anchor { x: a.x, y: a.y, scale: a.scale }).collect();
                     shape.skinned(&anchors, scale)
                 } else {
@@ -448,6 +448,25 @@ pub(super) fn draw(
                         .map(|p| (origin.x + (right.0 * p.0 + up.0 * p.1) * xs, origin.y + (right.1 * p.0 + up.1 * p.1) * xs))
                         .collect()
                 };
+                // joints of other chains this part follows near them: a point turns
+                // in 3D about the joint by a share of the joint's turn relative to
+                // its parent, taken as lying in the screen plane through the joint
+                for fb in &shape.follow {
+                    let (jpos, jrot) = (fig.joints[fb.joint], fig.rots[fb.joint]);
+                    let parent = fb.parent.map_or(mavian_core::Mat3::IDENT, |p| fig.rots[p]);
+                    let turn = jrot * fb.rest_turn * parent.transpose();
+                    let Some(jp) = f.cam.project(jpos) else { continue };
+                    for (o, p) in points.iter_mut().zip(&shape.points) {
+                        let k = fb.weight(*p);
+                        if k == 0.0 {
+                            continue;
+                        }
+                        let p3 = f.cam.unproject(o.0, o.1, jp.depth);
+                        if let Some(q) = f.cam.project(jpos + mavian_rig::partial_rotation(&turn, k) * (p3 - jpos)) {
+                            *o = (q.x, q.y);
+                        }
+                    }
+                }
                 let shift = if part.style.anchor_depth { shift + shape.lift * scale } else { shift };
                 let depth = |p: Point2| layer_depth(p) - shift;
                 if anchors.iter().chain(layer_anchors).any(|a| a.depth - shift <= f.cam.near) {

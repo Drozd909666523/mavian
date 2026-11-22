@@ -201,8 +201,10 @@ impl PyContour {
     /// otherwise draw in list order: the n-th part has order n).
     /// `variants` are replacement drawings, a Path or a dict of views each;
     /// a hand's `"reach"` and `"hold"` switch on by themselves during a grab.
+    /// `follow=[(joint, radius, strength)]`: near a joint of another chain the
+    /// part moves partly with it (a shirt's shoulder with the raised arm).
     #[new]
-    #[pyo3(signature=(name, bind, path=None, *, keys=None, view=None, layer=None, order=None, fill=Some("paper"), line=0.6, depth=0.0, morphs=None, variants=None, clip=None, root=None, grip=false, anchor_depth=false))]
+    #[pyo3(signature=(name, bind, path=None, *, keys=None, view=None, layer=None, order=None, fill=Some("paper"), line=0.6, depth=0.0, morphs=None, variants=None, clip=None, root=None, grip=false, anchor_depth=false, follow=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         name: String,
@@ -221,6 +223,7 @@ impl PyContour {
         root: Option<String>,
         grip: bool,
         anchor_depth: bool,
+        follow: Option<Vec<(String, f64, f64)>>,
     ) -> PyResult<Self> {
         let mut views = Vec::new();
         if let Some(p) = path {
@@ -245,7 +248,8 @@ impl PyContour {
                 .ok_or_else(|| PyValueError::new_err(format!("{name}: order names view yaw {yaw} pitch {pitch}, which has no drawing")))?;
             key.order = Some(v.extract::<f64>()?);
         }
-        let style = DrawStyle { fill: paint(fill)?, line, depth, layer, clip, root, grip, anchor_depth, ..DrawStyle::default() };
+        let follow = follow.unwrap_or_default().into_iter().map(|(joint, radius, strength)| mavian_rig::Follow { joint, radius, strength }).collect();
+        let style = DrawStyle { fill: paint(fill)?, line, depth, layer, clip, root, grip, anchor_depth, follow, ..DrawStyle::default() };
         let variants = variants.map_or_else(
             || Ok(BTreeMap::new()),
             |d| d.iter().map(|(k, v)| Ok((k.extract::<String>()?, views_of(&name, &v)?))).collect::<PyResult<BTreeMap<_, _>>>(),

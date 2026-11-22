@@ -345,6 +345,15 @@ def load(filename):
                 if node.get("data-anchor-depth") not in ("true", "false"):
                     raise ValueError(f"{name}: data-anchor-depth must be true or false")
                 options["anchor_depth"] = node.get("data-anchor-depth") == "true"
+            if node.get("data-follow") is not None:
+                # "joint:radius:strength ...", radius in metres, strength 0..1
+                follow = []
+                for item in node.get("data-follow").split():
+                    fields = item.split(":")
+                    if len(fields) != 3:
+                        raise ValueError(f"{name}: data-follow items are joint:radius:strength")
+                    follow.append((fields[0], float(fields[1]), float(fields[2])))
+                options["follow"] = follow
             for attribute in ("layer", "view"):
                 if attribute in labels:
                     options[attribute] = labels[attribute]
@@ -409,6 +418,8 @@ def write(filename, joints, parts, over):
             attributes["data-grip"] = "true"
         if part.get("anchor_depth"):
             attributes["data-anchor-depth"] = "true"
+        if part.get("follow"):
+            attributes["data-follow"] = " ".join(f"{j}:{r!r}:{s!r}" for j, r, s in part["follow"])
         for key in ("layer", "root", "clip", "view"):
             if part[key] is not None:
                 attributes["data-"+key] = part[key]

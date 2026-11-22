@@ -121,6 +121,7 @@ impl PyProjection {
             data.set_item("view", &part.view)?;
             data.set_item("grip", part.style.grip)?;
             data.set_item("anchor_depth", part.style.anchor_depth)?;
+            data.set_item("follow", part.style.follow.iter().map(|f| (f.joint.clone(), f.radius, f.strength)).collect::<Vec<_>>())?;
             parts.append(data)?;
         }
         svg_module(py)?.getattr("write")?.call1((path, &self.joints, parts, &self.over))?;

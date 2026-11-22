@@ -265,6 +265,7 @@ Draw pages in any editor that writes plain SVG (Inkscape works).
 | `data-grip="true"`, `data-depth="-0.03"` | Shown only while holding; set back where layers meet |
 | `data-clip`, `data-root` | Clip to another part, seamless same-fill join |
 | `data-anchor-depth="true"` | A single-joint part sorts in its layer by its 3D anchor's depth (an ear turning behind the head) |
+| `data-follow="arm_l:0.17:0.75"` | Near a joint of another chain (joint:radius m:strength) the part turns partly with it: a shirt's shoulder with the raised arm; a negative strength holds back (a sleeve's top stays with the shirt) |
 | `data-view` | View joint |
 | `data-over='[["head","neck"]]'` on the root | Cover rules across layers for this page |
 | `data-guide="true"` | Ignored helper art |
