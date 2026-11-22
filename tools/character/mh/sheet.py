@@ -9,6 +9,7 @@ model's frame, paint and lines), difference (pixels whose colour differs, in
 red; outlines in dark grey are left out). Columns: facing 0, 45, 90, 135, 180 degrees. Writes
 out/characters/<name>/sheets/<pose>.png.
 """
+import hashlib
 import importlib
 import json
 import math
@@ -59,7 +60,8 @@ def main():
     fov = 2 * math.degrees(math.atan(1600 / PX / 2 / DISTANCE))
     for pose in poses:
         posed = "" if pose == "rest" else f", poses=keys({{0: {pose!r}, 4: {pose!r}}})"
-        shot = out / f"{name}-sheet.py"   # the engine renders it to out/<name>-sheet
+        stem = f"{name}-sheet-{pose}"   # one shot per pose: poses can run side by side
+        shot = out / f"{stem}.py"
         shot.write_text(
             "import sys\n"
             f"sys.path.insert(0, {str(ROOT / 'assets')!r})\n"
@@ -70,19 +72,25 @@ def main():
             " size=(1000, 1600), fps=1, length=5, draw_on=1, ground=Ground(grid=False), style=Style(ink=INK, line=.008, boil=0, pressure=0))\n")
         subprocess.run([str(ROOT / "target" / "release" / "mavian"), "render", str(shot), "--no-video"],
                        check=True, stdout=subprocess.DEVNULL)
-        solids, joints = pages.load(recipe, None if pose == "rest" else pose)
+        solids_file = ROOT / "out" / "characters" / name / ("solids.npz" if pose == "rest" else f"solids-{pose}.npz")
+        stat = solids_file.stat()
+        digest = hashlib.sha1(json.dumps([recipe["pages"], FACINGS, W, H, stat.st_size, stat.st_mtime_ns], sort_keys=True).encode()).hexdigest()[:12]
+        cache = ROOT / "out" / "characters" / name / "truth-cache" / f"sheet-{pose}-{digest}"
+        solids, joints = (None, None) if cache.exists() else pages.load(recipe, None if pose == "rest" else pose)
         cells = []
         for k, facing in enumerate(FACINGS):
-            svg = out / "truth.svg"
-            tree = pages.view_page(recipe, solids, joints, -facing, 0, pose)
-            # the page's width/height attributes do not share its viewBox's aspect: draw at PX
-            tree.getroot().set("width", str(W))
-            tree.getroot().set("height", str(H))
-            tree.write(svg, encoding="utf-8", xml_declaration=True)
-            png = out / "truth.png"
-            subprocess.run(["rsvg-convert", "-w", str(W), "-h", str(H), "-b", "#f5f0e6", str(svg), "-o", str(png)], check=True)
+            png = cache / f"{facing}.png"
+            if not png.exists():
+                cache.mkdir(parents=True, exist_ok=True)
+                svg = cache / f"{facing}.svg"
+                tree = pages.view_page(recipe, solids, joints, -facing, 0, pose)
+                # the page's width/height attributes do not share its viewBox's aspect: draw at PX
+                tree.getroot().set("width", str(W))
+                tree.getroot().set("height", str(H))
+                tree.write(svg, encoding="utf-8", xml_declaration=True)
+                subprocess.run(["rsvg-convert", "-w", str(W), "-h", str(H), "-b", "#f5f0e6", str(svg), "-o", str(png)], check=True)
             truth = np.asarray(Image.open(png).convert("RGB"))
-            engine = np.asarray(Image.open(ROOT / "out" / f"{name}-sheet" / "png" / f"{k:04d}.png").convert("RGB"))[:H, 20:20 + W]
+            engine = np.asarray(Image.open(ROOT / "out" / stem / "png" / f"{k:04d}.png").convert("RGB"))[:H, 20:20 + W]
             # the engine stands a posed figure on the ground: move the truth onto it
             mt, me = figure_mask(truth, PAPER), figure_mask(engine, PAPER)
             jt, it = np.nonzero(mt)

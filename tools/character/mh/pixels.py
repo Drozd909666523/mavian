@@ -15,9 +15,12 @@ one of its poses and the truth comes from solids-<pose>.npz (export.py --poses);
 the engine stands the posed figure on the ground, so the truth is shifted to
 the engine's silhouette first (the shift is reported). Writes
 out/characters/<name>/pixels[-tag].csv and, for every 45 degrees, a picture
+(the true labels are cached per pose in out/characters/<name>/truth-cache;
+poses can run in parallel, each renders its own shot)
 pixels[-tag]/yaw<yaw>.png: truth | engine | colour mismatches in red.
 """
 import csv
+import hashlib
 import importlib
 import json
 import math
@@ -73,6 +76,17 @@ def truth_labels(recipe, solids, view, names):
     return np.asarray(image, dtype=np.int32)
 
 
+def truth_cache(recipe, pose, names, step):
+    """Where the true labels of one pose live: they depend only on the solids,
+    the page recipe and the frame, not on the engine, so a run after an engine
+    change reuses them."""
+    solids = ROOT / "out" / "characters" / recipe["name"] / (f"solids-{pose}.npz" if pose else "solids.npz")
+    stat = solids.stat()
+    key = json.dumps([recipe["pages"], names, step, W, H, PX, CENTRE_Y, stat.st_size, stat.st_mtime_ns], sort_keys=True)
+    digest = hashlib.sha1(key.encode()).hexdigest()[:12]
+    return ROOT / "out" / "characters" / recipe["name"] / "truth-cache" / f"pixels-{pose or 'rest'}-{digest}.npz"
+
+
 def main():
     args = sys.argv[1:]
     recipe = json.loads(Path(args[0]).read_text())
@@ -89,7 +103,9 @@ def main():
     names = list(model.drawing_parts)
     count = int(round(360 / step))
     # the engine's frames: frame k faces k * step, seen as page yaw -k * step
-    shot = pics / f"{recipe['name']}-pixels.py"   # the engine renders it to out/<name>-pixels
+    # one shot per pose, so poses can run side by side; rendered to out/<shot>
+    stem = f"{recipe['name']}-pixels-{pose or 'rest'}"
+    shot = pics / f"{stem}.py"
     fov = 2 * math.degrees(math.atan(H / PX / 2 / DISTANCE))
     posed = f", poses=keys({{0: {pose!r}, {count}: {pose!r}}})" if pose else ""
     shot.write_text(
@@ -102,8 +118,11 @@ def main():
         f" size=({W}, {H}), fps=1, length={count}, draw_on=1, ground=Ground(grid=False), style=Style(boil=0, pressure=0))\n")
     subprocess.run([str(ROOT / "target" / "release" / "mavian"), "render", str(shot),
                     "--layers", "ids", "--no-video"], check=True, stdout=subprocess.DEVNULL)
-    frames = ROOT / "out" / f"{recipe['name']}-pixels" / "png"
-    solids, joints = pages.load(recipe, pose)
+    frames = ROOT / "out" / stem / "png"
+    cache = truth_cache(recipe, pose, names, step)
+    cached = dict(np.load(cache)) if cache.exists() else None
+    solids, joints = (None, None) if cached else pages.load(recipe, pose)
+    fresh = {}
     colours = palette(len(names))
     fills = [recipe["pages"]["parts"].get(n, {}).get("fill", n) for n in names]
     fill_of = np.array([sorted(set(fills)).index(f) for f in fills])
@@ -111,7 +130,11 @@ def main():
     for k in range(count):
         facing = k * step
         yaw = ((-facing + 180) % 360) - 180
-        truth = truth_labels(recipe, solids, basis(yaw, 0), names)
+        if cached is not None:
+            truth = cached[f"yaw{k}"]
+        else:
+            truth = truth_labels(recipe, solids, basis(yaw, 0), names)
+            fresh[f"yaw{k}"] = truth.astype(np.int16)
         engine = decode(frames / f"{k:04d}.png", colours)
         known = engine != -2
         if pose:
@@ -142,6 +165,9 @@ def main():
             diff[mismatch] = (220, 30, 30)
             pic = np.concatenate([paint(truth), paint(np.where(engine == -2, -1, engine)), diff], axis=1)
             Image.fromarray(pic).resize((3 * W // 2, H // 2)).save(pics / f"yaw{yaw:+06.1f}.png")
+    if fresh:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(cache, **fresh)
     with open(out / (f"pixels-{tag}.csv" if tag else "pixels.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["yaw", "part", "iou", "truth_px", "engine_px"])
