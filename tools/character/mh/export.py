@@ -25,6 +25,9 @@ from bl_ext.blender_org.mpfb.services.humanservice import HumanService
 from bl_ext.blender_org.mpfb.services.locationservice import LocationService
 from bl_ext.blender_org.mpfb.services.targetservice import TargetService
 
+# the chain a followed joint turns, by the joint's name (without its side)
+FOLLOW_CHAINS = {"arm": ["arm", "elbow", "hand"], "leg": ["leg", "knee", "foot", "toe"]}
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 
@@ -299,6 +302,32 @@ def clip(co, tris, f, level, above):
     return np.array(out).reshape(-1, 3, 3)
 
 
+def fit_follow(co, verts, seg, joint, joints_of, split, counter=False):
+    """Radius and strength of a part following 'joint' (DrawStyle::follow),
+    fitted to the skin weights, as strength * smoothstep of the distance from
+    the joint. A part left on the body by the split (weight on the followed
+    chain below 'split') follows by that weight; with 'counter', the part cut
+    off along the chain (a sleeve) holds back by the weight left on the body,
+    and the strength comes out negative."""
+    j = np.array(joint)
+    d = np.array([np.linalg.norm(np.array(to_engine(co[i])) - j) for i in verts])
+    w = np.array([fraction([seg[i]], joints_of)[0] for i in verts])
+    keep = ((w > split) if counter else (w < split)) & (d < 0.5)
+    d, w = d[keep], (1 - w[keep]) if counter else w[keep]
+    best = (float("inf"), 0.1, 0.0)
+    for radius in np.arange(0.04, 0.401, 0.01):
+        t = np.clip(1 - d / radius, 0, 1)
+        s_shape = t * t * (3 - 2 * t)
+        denom = (s_shape * s_shape).sum()
+        if denom <= 0:
+            continue
+        strength = float(np.clip((s_shape * w).sum() / denom, 0.0, 1.0))
+        err = float(((strength * s_shape - w) ** 2).sum())
+        if err < best[0]:
+            best = (err, float(radius), strength)
+    return round(best[1], 3), round(-best[2] if counter else best[2], 3)
+
+
 def main():
     recipe_file = sys.argv[sys.argv.index("--") + 1]
     with open(recipe_file) as f:
@@ -308,8 +337,10 @@ def main():
     lower_arms(rig, recipe.get("arm_angle", 22.0))
     straighten_forearms(rig, recipe.get("elbow_bend", 12.0))
     joint_pos = joints(rig)
+    follow_fits = {}
     def collect():
         parts = {}
+        follow_fits.clear()
 
         def put(name, coords):
             if len(coords):
@@ -364,6 +395,23 @@ def main():
                 big = [p for p in pieces if len(p) >= max(8, 0.03 * len(chosen))] or pieces
                 selected[name] = tris[np.concatenate(big)]
                 print("part", name, "from", source, len(chosen), "triangles,", len(pieces), "pieces,", len(big), "kept")
+            # how much a part follows another chain near its joint, from the weights
+            # each entry: the part, the chain it follows, and for a part cut off
+            # along that chain ("counter"), the part it was cut from
+            for entry in rule.get("follow", []):
+                source_part = entry.get("from", entry["part"])
+                if source_part not in selected:
+                    continue
+                verts = np.unique(selected[source_part])
+                chain, counter = entry["chain"], entry.get("counter", False)
+                for s in ("l", "r"):
+                    side = np.array([(co[i][0] > 0) == (s == "l") for i in verts])
+                    names = [j + "_" + s for j in FOLLOW_CHAINS[chain]]
+                    split = 0.45 if counter else 0.55   # where the split leaves vertices to each side
+                    radius, strength = fit_follow(co, verts[side], seg, joint_pos[chain + "_" + s], names, split, counter)
+                    part_name = entry["part"].replace("{s}", s)
+                    follow_fits.setdefault(part_name, []).append([chain + "_" + s, radius, strength])
+                    print("follow", part_name, chain + "_" + s, "radius", radius, "strength", strength)
             # smooth cuts along the skin weights: a sleeve off the shirt, a hand off the arm
             for split in rule.get("splits", []):
                 for s in ("l", "r"):
@@ -406,10 +454,12 @@ def main():
         return parts
 
     def write(name, parts, joint_pos):
+        follow = dict(follow_fits)
         out = os.path.join(ROOT, "out", "characters", recipe["name"])
         os.makedirs(out, exist_ok=True)
         arrays = {f"part:{k}": np.concatenate(v).astype(np.float32) for k, v in parts.items()}
         arrays["joints"] = np.array(json.dumps(joint_pos))
+        arrays["follow"] = np.array(json.dumps(follow))
         np.savez_compressed(os.path.join(out, name), **arrays)
         print("wrote", os.path.join(out, name))
 

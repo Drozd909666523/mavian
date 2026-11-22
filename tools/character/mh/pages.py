@@ -38,6 +38,13 @@ QUARTERS = {45: "right_front", -45: "left_front", 135: "right_back", -135: "left
 INSETS = {"head": 0.0, "neck": 0.035, "torso": 0.012, "pelvis": 0.012, "arm": 0.02, "hand": 0.035, "leg": 0.04, "foot": 0.06}
 
 
+def follow_fits(recipe):
+    """How much parts follow other chains near their joints, fitted to the skin
+    weights by export.py: {part: [[joint, radius, strength], ...]}."""
+    data = np.load(ROOT / "out" / "characters" / recipe["name"] / "solids.npz")
+    return json.loads(str(data["follow"])) if "follow" in data.files else {}
+
+
 def load(recipe, pose=None):
     """Part solids and joints at rest, or in a pose exported with export.py --poses."""
     data = np.load(ROOT / "out" / "characters" / recipe["name"] / (f"solids-{pose}.npz" if pose else "solids.npz"))
@@ -360,6 +367,8 @@ def view_page(recipe, solids, joints, yaw, pitch, title):
                 attrs["data-" + key] = part[key]
         if part.get("anchor_depth"):
             attrs["data-anchor-depth"] = "true"
+        if part.get("follow"):
+            attrs["data-follow"] = " ".join(f"{j}:{r}:{s}" for j, r, s in part["follow"])
         layer = part.get("layer") or part["bind"][0].removesuffix("_l").removesuffix("_r")
         inset = part.get("inset", INSETS.get(layer, 0.0))
         if inset:
@@ -396,6 +405,8 @@ def main():
     recipe_file = Path(sys.argv[1])
     recipe = json.loads(recipe_file.read_text())
     solids, joints = load(recipe)
+    for name, follow in follow_fits(recipe).items():
+        recipe["pages"]["parts"][name]["follow"] = follow
     views = {(yaw, 0): f"{recipe['name']}_{name}" for yaw, name in MAIN.items()}
     target = ROOT / "assets"
     if "--quarter" in sys.argv:
