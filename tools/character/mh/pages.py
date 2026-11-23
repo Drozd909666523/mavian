@@ -17,6 +17,8 @@ of the head). "solid" draws a part from another part's solids: the whole head un
 and, over the hair, the face where the skin shows. "close" (metres) fills
 notches in a part's outline, such as the hair's cut around an ear drawn as
 its own part: a notch has no counterpart between views and only slides.
+"clean" (metres) opens and closes a part's mask by that radius and smooths
+its outline: fitted clothes have small folds and slivers a drawing would not.
 Pure Python with numpy and Pillow.
 """
 import json
@@ -154,7 +156,22 @@ def largest(mask):
     return out
 
 
-def contour(mask, raster, eps):
+def gaussian_smooth(points, sigma):
+    """Smooth a closed traced outline (pixel-dense points) along its length."""
+    pts = np.array(points, dtype=float)
+    n = len(pts)
+    if sigma <= 0 or n < 8:
+        return points
+    k = int(3 * sigma)
+    w = np.exp(-0.5 * (np.arange(-k, k + 1) / sigma) ** 2)
+    w /= w.sum()
+    out = np.zeros_like(pts)
+    for i, wi in zip(range(-k, k + 1), w):
+        out += wi * np.roll(pts, -i, axis=0)
+    return [tuple(p) for p in out]
+
+
+def contour(mask, raster, eps, smooth=0.0):
     mask = largest(mask)
     js, is_ = np.nonzero(mask)
     if len(js) < 6:
@@ -164,6 +181,7 @@ def contour(mask, raster, eps):
     points = [raster.page(x + 0.5, y + 0.5) for x, y in trace(inside, (int(is_[k]), int(js[k])))]
     if len(points) < 3:
         return None
+    points = gaussian_smooth(points, smooth * raster.px)
     return ccw(simplify(points, eps))
 
 
@@ -224,10 +242,20 @@ def shapes_in(recipe, solids, view):
                     owner = None
             if part.get("close"):
                 mask = closing(mask, int(round(part["close"] * raster.px)))
-            outline = contour(mask, raster, eps)
+            if part.get("clean"):
+                # small spikes off and notches in a fitted garment's outline go
+                # (opening, then closing), then the outline is smoothed along
+                r = int(round(part["clean"] * raster.px))
+                mask = closing(opening(mask, r), r)
+            outline = contour(mask, raster, eps, part.get("clean", 0.0) * 0.5)
             if outline:
                 shapes[name] = outline
     return shapes
+
+
+def opening(mask, radius):
+    """Morphological opening: removes spikes and slivers thinner than 2 * radius."""
+    return ~closing(~np.pad(mask, 1), radius)[1:-1, 1:-1] if radius >= 1 else mask
 
 
 def closing(mask, radius):

@@ -81,6 +81,14 @@ def build(recipe):
         folder = {"Clothes": "clothes", "Hair": "hair", "Eyebrows": "eyebrows", "Eyes": "eyes"}[kind]
         path = os.path.join(data, folder, name, name + ".mhclo")
         assets[name] = HumanService.add_mhclo_asset(path, body, asset_type=kind, subdiv_levels=0, material_type="MAKESKIN")
+    # a drawn character has clean lines: smooth away the small folds and dents
+    # of the fitted clothes (recipe "smooth": {object: [factor, iterations]}),
+    # after posing, so pages, poses and true views all get the same surface
+    # (a volume-keeping Laplacian smooth was tried: it ballooned the shirt)
+    for name, (factor, iterations) in recipe.get("smooth", {}).items():
+        obj = body if name == "body" else assets[name]
+        mod = obj.modifiers.new("Clean folds", "SMOOTH")
+        mod.factor, mod.iterations = factor, iterations
     return body, rig, assets
 
 

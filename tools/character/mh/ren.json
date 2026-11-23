@@ -189,7 +189,8 @@
           "foot_l"
         ],
         "fill": "#46597a",
-        "root": "hips"
+        "root": "hips",
+        "clean": 0.005
       },
       "leg_r": {
         "bind": [
@@ -198,7 +199,8 @@
           "foot_r"
         ],
         "fill": "#46597a",
-        "root": "hips"
+        "root": "hips",
+        "clean": 0.005
       },
       "hips": {
         "bind": [
@@ -206,7 +208,8 @@
         ],
         "fill": "#46597a",
         "layer": "torso",
-        "group": "torso"
+        "group": "torso",
+        "clean": 0.005
       },
       "tee": {
         "bind": [
@@ -219,7 +222,8 @@
         "layer": "torso",
         "group": "torso",
         "mode": "visible",
-        "order": 1
+        "order": 1,
+        "clean": 0.005
       },
       "neck": {
         "bind": [
@@ -233,7 +237,8 @@
           "tee",
           "sleeve_l",
           "sleeve_r"
-        ]
+        ],
+        "clean": 0.005
       },
       "arm_l": {
         "bind": [
@@ -242,7 +247,8 @@
           "hand_l"
         ],
         "fill": "#f0c9a6",
-        "group": "arm_l"
+        "group": "arm_l",
+        "clean": 0.005
       },
       "sleeve_l": {
         "bind": [
@@ -254,7 +260,8 @@
         "group": "arm_l",
         "mode": "visible",
         "order": 1,
-        "root": "tee"
+        "root": "tee",
+        "clean": 0.005
       },
       "arm_r": {
         "bind": [
@@ -263,7 +270,8 @@
           "hand_r"
         ],
         "fill": "#f0c9a6",
-        "group": "arm_r"
+        "group": "arm_r",
+        "clean": 0.005
       },
       "sleeve_r": {
         "bind": [
@@ -275,7 +283,8 @@
         "group": "arm_r",
         "mode": "visible",
         "order": 1,
-        "root": "tee"
+        "root": "tee",
+        "clean": 0.005
       },
       "hand_l": {
         "bind": [
@@ -512,5 +521,15 @@
     "crouch",
     "look",
     "bow"
-  ]
+  ],
+  "smooth": {
+    "male_casualsuit06": [
+      0.5,
+      6
+    ],
+    "shoes06": [
+      0.5,
+      4
+    ]
+  }
 }
