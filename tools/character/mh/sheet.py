@@ -58,6 +58,11 @@ def main():
         i = args.index("--facings")
         facings = tuple(float(x) for x in args[i + 1].split(","))
         args = args[:i] + args[i + 2:]
+    model = "MODEL"
+    if "--model" in args:
+        i = args.index("--model")
+        model = args[i + 1]
+        args = args[:i] + args[i + 2:]
     poses = args[1:] or ["rest"] + recipe.get("check_poses", [])
     name = recipe["name"]
     out = ROOT / "out" / "characters" / name / "sheets"
@@ -68,12 +73,14 @@ def main():
         posed = "" if pose == "rest" else f", poses=keys({{0: {pose!r}, {max(last, 1)}: {pose!r}}})"
         turns = ", ".join(f"{k}: {f!r}" for k, f in enumerate(facings))
         tagged = pose if facings == FACINGS else f"{pose}-" + "_".join(f"{f:g}" for f in facings)
+        if model != "MODEL":
+            tagged += "-" + model.lower()
         stem = f"{name}-sheet-{tagged}"   # one shot per pose: poses can run side by side
         shot = out / f"{stem}.py"
         shot.write_text(
             "import sys\n"
             f"sys.path.insert(0, {str(ROOT / 'assets')!r})\n"
-            f"from {name} import MODEL, INK\n"
+            f"from {name} import {model} as MODEL, INK\n"
             "from mavian import Actor, Ground, Shot, Style, Watch, keys\n"
             f"hero = Actor(MODEL, facing=keys({{{turns}}}, ease='linear'){posed})\n"
             f"shot = Shot(actors=[hero], camera=Watch(pos=(0, 0.9, {DISTANCE}), target=(0, 0.9, 0), fov={fov!r}),"

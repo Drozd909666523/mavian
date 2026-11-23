@@ -292,7 +292,8 @@
         ],
         "fill": "#f0c9a6",
         "line": 0.5,
-        "root": "arm_l"
+        "root": "arm_l",
+        "clean": 0.006
       },
       "hand_r": {
         "bind": [
@@ -300,7 +301,8 @@
         ],
         "fill": "#f0c9a6",
         "line": 0.5,
-        "root": "arm_r"
+        "root": "arm_r",
+        "clean": 0.006
       },
       "head": {
         "bind": [
@@ -356,7 +358,8 @@
         "ignore": [
           "face"
         ],
-        "anchor_depth": true
+        "anchor_depth": true,
+        "support": 4
       },
       "ear_r": {
         "bind": [
@@ -371,7 +374,8 @@
         "ignore": [
           "face"
         ],
-        "anchor_depth": true
+        "anchor_depth": true,
+        "support": 4
       },
       "mouth": {
         "bind": [

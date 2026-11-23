@@ -3,6 +3,7 @@
     python3 tools/character/mh/pages.py tools/character/mh/ren.json            # main pages
     python3 tools/character/mh/pages.py tools/character/mh/ren.json --quarter  # plus three-quarter pages
     python3 tools/character/mh/pages.py tools/character/mh/ren.json --grid     # reference views in out/
+    python3 tools/character/mh/pages.py tools/character/mh/ren.json --quarter --rows -60,-30,30,60  # also pitch rows
 
 Each page is an orthographic view. A part is drawn one of two ways:
 - "full": its whole silhouette; the engine's layers and draw order cover it;
@@ -22,6 +23,8 @@ its outline: fitted clothes have small folds and slivers a drawing would not.
 Pure Python with numpy and Pillow.
 """
 import json
+import multiprocessing
+import os
 import sys
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -182,7 +185,13 @@ def contour(mask, raster, eps, smooth=0.0):
     if len(points) < 3:
         return None
     points = gaussian_smooth(points, smooth * raster.px)
-    return ccw(simplify(points, eps))
+    points = ccw(simplify(points, eps))
+    # a sliver (a part seen edge-on) is no drawing: under 4 mm^2 or fewer
+    # than three distinct points
+    area = 0.5 * abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(points, points[1:] + points[:1])))
+    if len(set(points)) < 3 or area < 4e-6:
+        return None
+    return points
 
 
 def merged(recipe, solids):
@@ -439,13 +448,26 @@ def main():
     target = ROOT / "assets"
     if "--quarter" in sys.argv:
         views.update({(yaw, 0): f"{recipe['name']}_{name}" for yaw, name in QUARTERS.items()})
+    if "--rows" in sys.argv:
+        # rows of pages seen from above and below (pitch degrees, + = camera above)
+        rows = [int(p) for p in sys.argv[sys.argv.index("--rows") + 1].split(",")]
+        yaws = {**MAIN, **(QUARTERS if "--quarter" in sys.argv else {})}
+        views.update({(yaw, p): f"{recipe['name']}_{name}_pitch{p:+d}" for p in rows for yaw, name in yaws.items()})
     if "--grid" in sys.argv:
         target = ROOT / "out" / "characters" / recipe["name"] / "views"
         target.mkdir(parents=True, exist_ok=True)
         views = {(yaw, pitch): f"yaw{yaw:+04d}_pitch{pitch:+03d}" for pitch in (-30, 0, 30) for yaw in range(-180, 180, 15)}
-    for (yaw, pitch), name in views.items():
-        view_page(recipe, solids, joints, yaw, pitch, name).write(target / f"{name}.svg", encoding="utf-8", xml_declaration=True)
-        print("wrote", (target / f"{name}.svg").relative_to(ROOT))
+    jobs = [(recipe, solids, joints, yaw, pitch, name, target) for (yaw, pitch), name in views.items()]
+    with multiprocessing.Pool(min(len(jobs), os.cpu_count() or 1)) as pool:
+        for written in pool.imap(write_page, jobs):
+            print("wrote", written.relative_to(ROOT))
+
+
+def write_page(job):
+    recipe, solids, joints, yaw, pitch, name, target = job
+    path = target / f"{name}.svg"
+    view_page(recipe, solids, joints, yaw, pitch, name).write(path, encoding="utf-8", xml_declaration=True)
+    return path
 
 
 if __name__ == "__main__":

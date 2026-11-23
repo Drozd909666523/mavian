@@ -2,7 +2,7 @@
 # Run the pixel check (and with --sheets the pictures) for rest and every check
 # pose of a recipe side by side, one process per pose, and print the summaries.
 #
-#   tools/character/mh/check_poses.sh tools/character/mh/ren.json TAG [--sheets] [pose ...]
+#   [MODEL=MODEL_PITCH] tools/character/mh/check_poses.sh tools/character/mh/ren.json TAG [--sheets] [pose ...]
 #
 # The true views are cached (out/characters/<name>/truth-cache), so a run after
 # an engine change only renders the engine's frames.
@@ -16,9 +16,9 @@ cd "$(dirname "$0")/../../.."
 logs=$(mktemp -d)
 for p in $poses; do
     if [ "$p" = rest ]; then arg=""; else arg="--pose $p"; fi
-    ./target/release/mavian py tools/character/mh/pixels.py "$recipe" --step 15 --tag "$tag" $arg > "$logs/$p.log" 2>&1 &
+    ./target/release/mavian py tools/character/mh/pixels.py "$recipe" --step 15 --tag "$tag" --model "${MODEL:-MODEL}" $arg > "$logs/$p.log" 2>&1 &
     if [ $sheets = 1 ]; then
-        ./target/release/mavian py tools/character/mh/sheet.py "$recipe" "$p" > "$logs/$p.sheet.log" 2>&1 &
+        ./target/release/mavian py tools/character/mh/sheet.py "$recipe" --model "${MODEL:-MODEL}" "$p" > "$logs/$p.sheet.log" 2>&1 &
     fi
 done
 wait

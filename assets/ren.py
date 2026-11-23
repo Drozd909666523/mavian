@@ -21,8 +21,13 @@ for side in ("l", "r"):
 FEET = [("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")]
 
 
-def pages(names):
-    return {angle: Projection.from_svg(ASSET_DIR / f"ren_{name}.svg") for angle, name in names.items()}
+ROWS = (-60, -30, 30, 60)   # pitch rows of pages, degrees (+: seen from above)
+
+
+def pages(names, pitch=0):
+    if pitch == 0:
+        return {angle: Projection.from_svg(ASSET_DIR / f"ren_{name}.svg") for angle, name in names.items()}
+    return {(angle, pitch): Projection.from_svg(ASSET_DIR / f"ren_{name}_pitch{pitch:+d}.svg") for angle, name in names.items()}
 
 
 def poses(model):
@@ -37,4 +42,5 @@ def poses(model):
 
 
 MODEL = poses(Model.from_projections("ren", PARENTS, pages(MAIN), feet=FEET, shadow=.3))
+MODEL_PITCH = poses(Model.from_projections("ren_pitch", PARENTS, {k: v for p in (0,) + ROWS for k, v in pages(MAIN, p).items()}, feet=FEET, shadow=.3))
 MODEL_8 = poses(Model.from_projections("ren_8", PARENTS, {**pages(MAIN), **pages(QUARTER)}, feet=FEET, shadow=.3))
