@@ -41,13 +41,20 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     assert!(joints[model.rig.joint("toe_l").unwrap()].y.abs() < 2e-3, "toes on the ground");
     let drawing = model.drawing.as_ref().unwrap();
     assert!(drawing.parts().len() >= 20);
-    // the head and the hands also read the partial rows from above and below
+    // the head and the hands also read the partial rows from above and below,
+    // the hands also the partial three-quarter pages
     let rows = [
-        "hand_l", "hand_r", "head", "face", "ear_l", "ear_r", "mouth", "eye_l", "eye_r", "iris_l", "iris_r", "brow_l", "brow_r", "hair",
+        "head", "face", "ear_l", "ear_r", "mouth", "eye_l", "eye_r", "iris_l", "iris_r", "brow_l", "brow_r", "hair",
     ];
     for p in drawing.parts() {
         let DrawKind::Contour { keys, .. } = &p.kind else { panic!("{} is not a drawn contour", p.name) };
-        let expected = if rows.contains(&p.name.as_str()) { 20 } else { 4 };
+        let expected = if p.name.starts_with("hand_") {
+            40
+        } else if rows.contains(&p.name.as_str()) {
+            20
+        } else {
+            4
+        };
         assert_eq!(keys.len(), expected, "{}: one view per page it is drawn on", p.name);
     }
 }

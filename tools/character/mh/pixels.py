@@ -82,7 +82,7 @@ def truth_cache(recipe, pose, names, step):
     change reuses them."""
     solids = ROOT / "out" / "characters" / recipe["name"] / (f"solids-{pose}.npz" if pose else "solids.npz")
     stat = solids.stat()
-    key = json.dumps([recipe["pages"], names, step, W, H, PX, CENTRE_Y, stat.st_size, stat.st_mtime_ns], sort_keys=True)
+    key = json.dumps([pages.truth_key(recipe), names, step, W, H, PX, CENTRE_Y, stat.st_size, stat.st_mtime_ns], sort_keys=True)
     digest = hashlib.sha1(key.encode()).hexdigest()[:12]
     return ROOT / "out" / "characters" / recipe["name"] / "truth-cache" / f"pixels-{pose or 'rest'}-{digest}.npz"
 

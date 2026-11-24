@@ -4,6 +4,7 @@
     python3 tools/character/mh/pages.py tools/character/mh/ren.json --quarter  # plus three-quarter pages
     python3 tools/character/mh/pages.py tools/character/mh/ren.json --grid     # reference views in out/
     python3 tools/character/mh/pages.py tools/character/mh/ren.json --quarter --rows -60,-30,30,60  # also pitch rows
+    python3 tools/character/mh/pages.py tools/character/mh/ren.json --quarter-parts  # three-quarter views of some parts
 
 Each page is an orthographic view. A part is drawn one of two ways:
 - "full": its whole silhouette; the engine's layers and draw order cover it;
@@ -197,6 +198,14 @@ def contour(mask, raster, eps, smooth=0.0):
     return points
 
 
+PAGE_SETS = ("rows", "quarter_parts")   # which pages hold which parts: not the truth
+
+
+def truth_key(recipe):
+    """The part of a recipe the true views depend on (for caches)."""
+    return {k: v for k, v in recipe["pages"].items() if k not in PAGE_SETS}
+
+
 def merged(recipe, solids):
     """Solids per drawn part: a part's "solid" names another part's solids, or a
     list of them joined (the head with the lips, so they stay inside its outline)."""
@@ -388,7 +397,8 @@ def depth_map(raster, tris, view):
     return depth
 
 
-def view_page(recipe, solids, joints, yaw, pitch, title):
+def view_page(recipe, solids, joints, yaw, pitch, title, only=None):
+    """One page; 'only' makes it partial: views of these parts alone."""
     spec = recipe["pages"]
     view = basis(yaw, pitch)
     shapes = shapes_in(recipe, solids, view)
@@ -398,11 +408,9 @@ def view_page(recipe, solids, joints, yaw, pitch, title):
                               "data-mavian-line-width": f"{spec['line_width']}", "data-over": "[]"})
     ET.SubElement(root, "title").text = f"{recipe['title']}, {title} view"
     drawn = draw_order(recipe, solids, shapes, view)
-    if pitch and spec.get("rows"):
-        # rows from above and below hold the parts that only turn on one joint
-        # (head, hands): a limb stretched onto its bones reads the level page
-        root.set("data-mavian-parts", " ".join(spec["rows"]))
-        drawn = [name for name in drawn if name in spec["rows"]]
+    if only is not None:
+        root.set("data-mavian-parts", " ".join(only))
+        drawn = [name for name in drawn if name in only]
     marks = []
     for name in drawn:
         part, points = spec["parts"][name], shapes[name]
@@ -463,23 +471,34 @@ def main():
     if "--rows" in sys.argv:
         # rows of pages seen from above and below (pitch degrees, + = camera above)
         rows = [int(p) for p in sys.argv[sys.argv.index("--rows") + 1].split(",")]
-        yaws = {**MAIN, **(QUARTERS if "--quarter" in sys.argv else {})}
-        views.update({(yaw, p): f"{recipe['name']}_{name}_pitch{p:+d}" for p in rows for yaw, name in yaws.items()})
+        views.update({(yaw, p): f"{recipe['name']}_{name}_pitch{p:+d}" for p in rows for yaw, name in MAIN.items()})
     if "--grid" in sys.argv:
         recipe["pages"].pop("rows", None)   # true views draw every part
         target = ROOT / "out" / "characters" / recipe["name"] / "views"
         target.mkdir(parents=True, exist_ok=True)
         views = {(yaw, pitch): f"yaw{yaw:+04d}_pitch{pitch:+03d}" for pitch in (-30, 0, 30) for yaw in range(-180, 180, 15)}
-    jobs = [(recipe, solids, joints, yaw, pitch, name, target) for (yaw, pitch), name in views.items()]
+    # rows from above and below hold the parts that only turn on one joint
+    # (head, hands): a limb stretched onto its bones reads the level page
+    only = {view: recipe["pages"].get("rows") for view in views if view[1] != 0}
+    if "--quarter-parts" in sys.argv:
+        # three-quarter views of some parts only, level and in the rows (the
+        # hands: a flat hand seen at 45 degrees is edge-on or flat, no blend
+        # of front and side gives it)
+        pitches = [0] + [p for _, p in views if p != 0]
+        for p in sorted(set(pitches)):
+            suffix = f"_pitch{p:+d}" if p else ""
+            views.update({(yaw, p): f"{recipe['name']}_{name}_parts{suffix}" for yaw, name in QUARTERS.items()})
+            only.update({(yaw, p): recipe["pages"]["quarter_parts"] for yaw in QUARTERS})
+    jobs = [(recipe, solids, joints, yaw, pitch, name, target, only.get((yaw, pitch))) for (yaw, pitch), name in views.items()]
     with multiprocessing.Pool(min(len(jobs), os.cpu_count() or 1)) as pool:
         for written in pool.imap(write_page, jobs):
             print("wrote", written.relative_to(ROOT))
 
 
 def write_page(job):
-    recipe, solids, joints, yaw, pitch, name, target = job
+    recipe, solids, joints, yaw, pitch, name, target, only = job
     path = target / f"{name}.svg"
-    view_page(recipe, solids, joints, yaw, pitch, name).write(path, encoding="utf-8", xml_declaration=True)
+    view_page(recipe, solids, joints, yaw, pitch, name, only).write(path, encoding="utf-8", xml_declaration=True)
     return path
 
 

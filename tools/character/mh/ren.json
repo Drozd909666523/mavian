@@ -567,6 +567,10 @@
       "brow_l",
       "brow_r",
       "hair"
+    ],
+    "quarter_parts": [
+      "hand_l",
+      "hand_r"
     ]
   },
   "hands": {

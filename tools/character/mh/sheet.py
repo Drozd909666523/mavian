@@ -89,7 +89,7 @@ def main():
                        check=True, stdout=subprocess.DEVNULL)
         solids_file = ROOT / "out" / "characters" / name / ("solids.npz" if pose == "rest" else f"solids-{pose}.npz")
         stat = solids_file.stat()
-        digest = hashlib.sha1(json.dumps([recipe["pages"], W, H, stat.st_size, stat.st_mtime_ns], sort_keys=True).encode()).hexdigest()[:12]
+        digest = hashlib.sha1(json.dumps([pages.truth_key(recipe), W, H, stat.st_size, stat.st_mtime_ns], sort_keys=True).encode()).hexdigest()[:12]
         cache = ROOT / "out" / "characters" / name / "truth-cache" / f"sheet-{pose}-{digest}"
         missing = [f for f in facings if not (cache / f"{f:g}.png").exists()]
         solids, joints = pages.load(recipe, None if pose == "rest" else pose) if missing else (None, None)
