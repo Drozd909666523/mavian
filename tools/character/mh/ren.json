@@ -241,7 +241,7 @@
           "sleeve_l",
           "sleeve_r"
         ],
-        "clean": 0.005,
+        "clean": 0.008,
         "tuck": 0.02
       },
       "arm_l": {
@@ -580,7 +580,8 @@
       "hand_l",
       "hand_r",
       "hair",
-      "face"
+      "face",
+      "neck"
     ]
   },
   "hands": {

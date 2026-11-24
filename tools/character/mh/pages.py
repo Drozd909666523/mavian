@@ -251,11 +251,17 @@ def shapes_in(recipe, solids, view):
                 sub.w, sub.h = raster.w, raster.h
                 mask = sub.nearest([solids[name]] + [solids[n] for n in others], view) == 0
                 if part.get("tuck"):
-                    # it goes on under what covers it by this much (metres): a
-                    # neck drawn on below the collar, so the shirt's edge and
-                    # the neck's need not meet exactly between views
+                    # it goes on down under what covers it by this much
+                    # (metres): a neck drawn on below the collar, so the
+                    # shirt's edge and the neck's need not meet exactly between
+                    # views. Straight down only: the part's solids reach on
+                    # into the shoulders, and a flare there puts corners on
+                    # the neck's sides between views
                     full = sub.coverage(solids[name], view)
-                    mask = mask | (full & dilate(mask, int(round(part["tuck"] * raster.px))))
+                    grown = mask.copy()
+                    for k in range(1, int(round(part["tuck"] * raster.px)) + 1):
+                        grown[k:] |= mask[:-k]
+                    mask = mask | (grown & full)
                 if part.get("clean"):
                     r = int(round(part["clean"] * raster.px))
                     mask = closing(opening(mask, r), r)
@@ -522,7 +528,10 @@ def main():
         # Three-quarter views of the selected parts, level and in the rows.
         for p in [0] + rows:
             suffix = f"_pitch{p:+d}" if p else ""
-            views.update({f"{recipe['name']}_{name}_parts{suffix}": (yaw, p, recipe["pages"]["quarter_parts"]) for yaw, name in QUARTERS.items()})
+            # off eye level only the parts that have rows there, so no part
+            # gets a row of three-quarter views without the main ones
+            held = [n for n in recipe["pages"]["quarter_parts"] if p == 0 or n in recipe["pages"].get("rows", [])]
+            views.update({f"{recipe['name']}_{name}_parts{suffix}": (yaw, p, held) for yaw, name in QUARTERS.items()})
     if "--grid" in sys.argv:
         target = ROOT / "out" / "characters" / recipe["name"] / "views"
         target.mkdir(parents=True, exist_ok=True)

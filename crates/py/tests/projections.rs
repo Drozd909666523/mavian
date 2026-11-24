@@ -42,7 +42,8 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     let drawing = model.drawing.as_ref().unwrap();
     assert!(drawing.parts().len() >= 20);
     // the head and the hands also read the partial rows from above and below,
-    // the hands, hair and visible face also have three-quarter views
+    // the hands, hair and visible face also have three-quarter views, the
+    // neck at eye level only (it has no rows)
     let rows = [
         "head", "face", "ear_l", "ear_r", "mouth", "eye_l", "eye_r", "iris_l", "iris_r", "brow_l", "brow_r", "hair",
     ];
@@ -52,6 +53,8 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
             40
         } else if rows.contains(&p.name.as_str()) {
             20
+        } else if p.name == "neck" {
+            8
         } else {
             4
         };
