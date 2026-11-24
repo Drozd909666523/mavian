@@ -398,6 +398,7 @@ impl Shape<'_> {
         // above the elbow) carry nothing
         let reach = (1..self.bones.len() - 1).find(|j| !caps.iter().any(|c| c.0 == *j)).unwrap_or(self.bones.len() - 1);
         let mut out = Vec::new();
+        let mut bones = Vec::new();
         let mut openings = Vec::new();
         for s in 0..reach {
             if m::hypot(anchors[s + 1].x - anchors[s].x, anchors[s + 1].y - anchors[s].y) < 1e-9 && self.bones.len() > 2 {
@@ -429,24 +430,33 @@ impl Shape<'_> {
                     let sections = tube_sections(&piece, o, d);
                     for &(at, across, centre) in &sections {
                         out.push(ellipse(o, d, (at, centre), (across * t.abs(), across), (0.0, std::f64::consts::TAU)));
+                        bones.push(s);
                     }
-                    // the open end (the last section), a rim in from its edge
+                    // the open end turned to the viewer: what comes out of it
+                    // is nearer; past OPEN_FROM its far edge shows as a line
                     if s + 1 == reach
                         && reach < self.bones.len() - 1
-                        && t > OPEN_FROM
+                        && t > 0.05
                         && let Some(&(at, across, centre)) = sections.last()
                     {
-                        let (along, a) = (across * t * OPEN, across * OPEN);
-                        let half = std::f64::consts::FRAC_PI_2;
-                        let mut far = ellipse(o, d, (at, centre), (along, a), (half, 3.0 * half));
-                        far.push(from_bone(o, d, at, centre - a));
-                        openings.push(Opening { far });
+                        let far = if t > OPEN_FROM {
+                            let (along, a) = (across * t * OPEN, across * OPEN);
+                            let half = std::f64::consts::FRAC_PI_2;
+                            let mut far = ellipse(o, d, (at, centre), (along, a), (half, 3.0 * half));
+                            far.push(from_bone(o, d, at, centre - a));
+                            far
+                        } else {
+                            Vec::new()
+                        };
+                        openings.push(Opening { far, reach });
                     }
                 }
                 out.push(piece);
+                bones.push(s);
             }
         }
-        for (_, c, r) in caps {
+        for (j, c, r) in caps {
+            bones.push(j);
             out.push(
                 (0..32)
                     .map(|k| {
@@ -456,7 +466,7 @@ impl Shape<'_> {
                     .collect(),
             );
         }
-        Some(LimbFill { pieces: out, openings })
+        Some(LimbFill { pieces: out, bones, openings })
     }
     /// Joint discs of a limb on screen: (joint, centre, radius), at inner
     /// joints the drawing covers. Between drawn views the outline is
@@ -488,22 +498,27 @@ impl Shape<'_> {
     }
 }
 
-/// A limb's fill on screen: pieces to merge into one outline, and the open
-/// ends that face the viewer.
+/// A limb's fill on screen: pieces to merge into one outline (with the bone
+/// each lies on; a joint's disc counts with the bone that starts there), and
+/// the open ends that face the viewer.
 #[derive(Debug, Clone)]
 pub struct LimbFill {
     pub pieces: Vec<Vec<Point2>>,
+    pub bones: Vec<usize>,
     pub openings: Vec<Opening>,
 }
 
-/// An open end of a limb part (a sleeve's hem) turned towards the viewer:
-/// the far arc of its edge, a line on the part (the near arc is the part's
-/// own outline). The part keeps covering what is inside it (showing the arm
-/// through the opening read as a lid on a tube, and broke where the bone
-/// points straight at the viewer and its screen direction is noise).
+/// An open end of a limb part (a sleeve's hem) turned towards the viewer,
+/// on the part's last bone (`reach` bones carry it). What the part covers
+/// on the same chain past that bone (the arm's elbow and forearm) comes out
+/// of it towards the viewer and is drawn over it, with its own outline; the
+/// far arc of the edge (`far`, empty while the end is turned only a little)
+/// is a line on the part, its near arc the part's own outline. Inside the
+/// opening the part keeps its fill (cutting it showed the arm as a lid).
 #[derive(Debug, Clone)]
 pub struct Opening {
     pub far: Vec<Point2>,
+    pub reach: usize,
 }
 
 /// The share of an open end's width that is opening (the rest is rim).

@@ -30,6 +30,16 @@ fn add_polygon(builder: &mut lyon_tessellation::path::path::Builder, points: &[P
     }
     builder.end(true);
 }
+fn point_in_polygon(p: Point2, poly: &[Point2]) -> bool {
+    let mut inside = false;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) {
+            inside = !inside;
+        }
+    }
+    inside
+}
 fn signed_area(p: &[Point2]) -> f64 {
     (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); a.0 * b.1 - b.0 * a.1 }).sum::<f64>() * 0.5
 }
@@ -143,6 +153,20 @@ fn fill(
     depth: &impl Fn(Point2) -> f64,
     style: (f64, f64, [f32; 4]),
 ) {
+    fill_lined(b, id, polygons, normalize, painted, depth, style, &|_| true);
+}
+/// `fill` with outline only where `lined` holds (runs of it, open).
+#[allow(clippy::too_many_arguments)]
+fn fill_lined(
+    b: &mut Builder,
+    id: u32,
+    polygons: &[Vec<Point2>],
+    normalize: bool,
+    painted: bool,
+    depth: &impl Fn(Point2) -> f64,
+    style: (f64, f64, [f32; 4]),
+    lined: &dyn Fn(Point2) -> bool,
+) {
     let mesh = paths_union(polygons, normalize);
     if painted {
         for t in mesh.indices.as_chunks::<3>().0 {
@@ -154,7 +178,28 @@ fn fill(
         }
     }
     for path in boundaries(&mesh) {
-        curve(b, id, &path, true, depth, style);
+        if path.iter().all(|p| lined(*p)) {
+            curve(b, id, &path, true, depth, style);
+            continue;
+        }
+        // open runs, starting after a point left out so none wraps around
+        let n = path.len();
+        let start = path.iter().position(|p| !lined(*p)).unwrap_or(0);
+        let mut run = Vec::new();
+        for k in 1..=n {
+            let p = path[(start + k) % n];
+            if lined(p) {
+                run.push(p);
+            } else if !run.is_empty() {
+                if run.len() > 1 {
+                    curve(b, id, &run, false, depth, style);
+                }
+                run.clear();
+            }
+        }
+        if run.len() > 1 {
+            curve(b, id, &run, false, depth, style);
+        }
     }
 }
 /// Depth error a fill triangle may have against the layer's depth function
@@ -475,10 +520,12 @@ pub(super) fn draw(
             (*layer, anchors)
         })
         .collect();
-    // open ends facing the viewer, and how each filled part was drawn
-    // (shift, style), for their rims below
+    // open ends facing the viewer, limb pieces by bone, and how each filled
+    // part was drawn (shift, style, step), for the open ends below
     let mut openings = Vec::<(usize, mavian_rig::Opening)>::new();
-    let mut drawn = BTreeMap::<usize, (f64, (f64, f64, [f32; 4]))>::new();
+    let mut limbs = BTreeMap::<usize, Vec<(usize, Vec<Point2>)>>::new();
+    let mut outlines = BTreeMap::<usize, Vec<Point2>>::new();
+    let mut drawn = BTreeMap::<usize, (f64, (f64, f64, [f32; 4]), f64)>::new();
     for (k, part) in drawing.parts().iter().enumerate() {
         let id = ids[k][0];
         let start = b.out.len();
@@ -606,15 +653,20 @@ pub(super) fn draw(
                                 p
                             };
                             openings.extend(limb.openings.into_iter().map(|o| (k, o)));
+                            limbs.insert(k, limb.bones.iter().copied().zip(limb.pieces.iter().cloned()).collect());
                             match outer {
-                                Some(o) => vec![wound(mavian_rig::smooth_near(&o, &joints, 1.5, 1.0), -1.0)],
+                                Some(o) => {
+                                    let o = wound(mavian_rig::smooth_near(&o, &joints, 1.5, 1.0), -1.0);
+                                    outlines.insert(k, o.clone());
+                                    vec![o]
+                                }
                                 None => limb.pieces.into_iter().map(|p| wound(p, -1.0)).collect(),
                             }
                         }
                         None => vec![points],
                     };
                     fill(b, id, &polygons, false, true, &depth, style);
-                    drawn.insert(k, (shift, style));
+                    drawn.insert(k, (shift, style, (LAYER_STEP * scale).max(resolution)));
                 } else {
                     curve(b, id, &points, shape.closed, &depth, style);
                 }
@@ -698,12 +750,31 @@ pub(super) fn draw(
             top.extend(b.out.drain(start..));
         }
     }
-    // An open end facing the viewer (a sleeve's hem): the far arc of its edge
-    // is a line on the part.
+    // An open end facing the viewer (a sleeve's hem): what the part covers on
+    // the same chain past it (the arm's elbow and forearm) comes out towards
+    // the viewer and is drawn over it; the far arc of its edge is a line on it.
     for (k, opening) in &openings {
-        let (Some(la), Some(&(shift, style))) = (layer_anchors[layers[*k]].as_deref(), drawn.get(k)) else { continue };
+        let (Some(la), Some(&(shift, style, step))) = (layer_anchors[layers[*k]].as_deref(), drawn.get(k)) else { continue };
         let limb_layer = shapes[base[layers[*k]]].as_ref().is_some_and(|s| s.limb);
-        curve(b, ids[*k][0], &opening.far, false, &|p: Point2| plane_depth(la, p, limb_layer) - shift, style);
+        let depth = |p: Point2| plane_depth(la, p, limb_layer) - shift;
+        if !opening.far.is_empty() {
+            curve(b, ids[*k][0], &opening.far, false, &depth, style);
+        }
+        for (j, pieces) in &limbs {
+            if *j == *k || layers[*j] != layers[*k] || order(*j) >= order(*k) || joints_of(*j) != joints_of(*k) {
+                continue;
+            }
+            let Some(&(_, inner, _)) = drawn.get(j) else { continue };
+            let past: Vec<Vec<Point2>> = pieces
+                .iter()
+                .filter(|(bone, _)| *bone >= opening.reach)
+                .flat_map(|(_, p)| boundaries(&paths_union(std::slice::from_ref(p), false)))
+                .collect();
+            // its outline only where it lies on the part, not across itself
+            if !past.is_empty() && let Some(over) = outlines.get(k) {
+                fill_lined(b, ids[*j][0], &past, true, true, &|p| depth(p) - step, inner, &|p| point_in_polygon(p, over));
+            }
+        }
     }
     masks::apply(b, drawing, ids, first_vertex, first_curve, top, first_top);
     join_contours(b, drawing, scale, fig, ids, first_curve, first_vertex, &top[first_top..]);
