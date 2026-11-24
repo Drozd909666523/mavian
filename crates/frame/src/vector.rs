@@ -148,15 +148,35 @@ fn fill(
         for t in mesh.indices.as_chunks::<3>().0 {
             let p = t.map(|i| {
                 let p = mesh.vertices[i as usize];
-                let p = (p[0] as f64, p[1] as f64);
-                b.cam.unproject(p.0, p.1, depth(p))
+                (p[0] as f64, p[1] as f64)
             });
-            b.tri(id, p[0], p[1], p[2]);
+            depth_true_tri(b, id, p, depth, 0);
         }
     }
     for path in boundaries(&mesh) {
         curve(b, id, &path, true, depth, style);
     }
+}
+/// Depth error a fill triangle may have against the layer's depth function
+/// (metres): a limb layer's depth follows its nearest bone, which a large
+/// triangle spanning a bone that points at the viewer interpolates badly, and
+/// the part under it (an arm under its sleeve) then shows through.
+const DEPTH_TOLERANCE: f64 = LAYER_STEP * 0.25;
+/// Emit a fill triangle, split into four while its edges' midpoints miss the
+/// depth function by more than DEPTH_TOLERANCE (a few levels at most).
+fn depth_true_tri(b: &mut Builder, id: u32, p: [Point2; 3], depth: &impl Fn(Point2) -> f64, level: u32) {
+    let d = p.map(depth);
+    let mid = |i: usize, j: usize| ((p[i].0 + p[j].0) * 0.5, (p[i].1 + p[j].1) * 0.5);
+    let m = [mid(0, 1), mid(1, 2), mid(2, 0)];
+    let off = (depth(m[0]) - (d[0] + d[1]) * 0.5).abs().max((depth(m[1]) - (d[1] + d[2]) * 0.5).abs()).max((depth(m[2]) - (d[2] + d[0]) * 0.5).abs());
+    if level < 4 && off > DEPTH_TOLERANCE {
+        for t in [[p[0], m[0], m[2]], [m[0], p[1], m[1]], [m[2], m[1], p[2]], [m[0], m[1], m[2]]] {
+            depth_true_tri(b, id, t, depth, level + 1);
+        }
+        return;
+    }
+    let q = [0, 1, 2].map(|i| b.cam.unproject(p[i].0, p[i].1, d[i]));
+    b.tri(id, q[0], q[1], q[2]);
 }
 #[allow(clippy::too_many_arguments)]
 fn join_contours(
@@ -455,6 +475,10 @@ pub(super) fn draw(
             (*layer, anchors)
         })
         .collect();
+    // open ends facing the viewer, and how each filled part was drawn
+    // (shift, style), for their rims below
+    let mut openings = Vec::<(usize, mavian_rig::Opening)>::new();
+    let mut drawn = BTreeMap::<usize, (f64, (f64, f64, [f32; 4]))>::new();
     for (k, part) in drawing.parts().iter().enumerate() {
         let id = ids[k][0];
         let start = b.out.len();
@@ -564,29 +588,33 @@ pub(super) fn draw(
                         None
                     };
                     let polygons: Vec<Vec<Point2>> = match limb {
-                        // the pieces merged into one outline, smoothed where they
-                        // meet, wound one way; openings the other, so they cut holes
+                        // the pieces merged into one outline, smoothed where they meet
                         Some(limb) => {
                             let anchors: Vec<mavian_rig::Anchor> = anchors.iter().map(|a| mavian_rig::Anchor { x: a.x, y: a.y, scale: a.scale }).collect();
                             let joints: Vec<(Point2, f64)> = shape.cap_centres(&anchors, scale).into_iter().map(|(_, c, r)| (c, r)).collect();
-                            let merged = boundaries(&paths_union(&limb.pieces, true));
-                            let outer = merged.into_iter().max_by(|a, b| polygon_area(a).total_cmp(&polygon_area(b)));
+                            // each piece split into simple loops first: a piece
+                            // squeezed along a bone pointing at the viewer can
+                            // cross itself, and a lobe wound the other way would
+                            // cut a hole where it overlaps another piece
+                            let simple: Vec<Vec<Point2>> =
+                                limb.pieces.iter().flat_map(|p| boundaries(&paths_union(std::slice::from_ref(p), false))).collect();
+                            let merged = boundaries(&paths_union(&simple, true));                            let outer = merged.into_iter().max_by(|a, b| polygon_area(a).total_cmp(&polygon_area(b)));
                             let wound = |mut p: Vec<Point2>, sign: f64| {
                                 if signed_area(&p) * sign < 0.0 {
                                     p.reverse();
                                 }
                                 p
                             };
+                            openings.extend(limb.openings.into_iter().map(|o| (k, o)));
                             match outer {
-                                Some(o) => std::iter::once(wound(mavian_rig::smooth_near(&o, &joints, 1.5, 1.0), -1.0))
-                                    .chain(limb.openings.into_iter().map(|h| wound(h, 1.0)))
-                                    .collect(),
+                                Some(o) => vec![wound(mavian_rig::smooth_near(&o, &joints, 1.5, 1.0), -1.0)],
                                 None => limb.pieces.into_iter().map(|p| wound(p, -1.0)).collect(),
                             }
                         }
                         None => vec![points],
                     };
                     fill(b, id, &polygons, false, true, &depth, style);
+                    drawn.insert(k, (shift, style));
                 } else {
                     curve(b, id, &points, shape.closed, &depth, style);
                 }
@@ -669,6 +697,13 @@ pub(super) fn draw(
         if count > 0 {
             top.extend(b.out.drain(start..));
         }
+    }
+    // An open end facing the viewer (a sleeve's hem): the far arc of its edge
+    // is a line on the part.
+    for (k, opening) in &openings {
+        let (Some(la), Some(&(shift, style))) = (layer_anchors[layers[*k]].as_deref(), drawn.get(k)) else { continue };
+        let limb_layer = shapes[base[layers[*k]]].as_ref().is_some_and(|s| s.limb);
+        curve(b, ids[*k][0], &opening.far, false, &|p: Point2| plane_depth(la, p, limb_layer) - shift, style);
     }
     masks::apply(b, drawing, ids, first_vertex, first_curve, top, first_top);
     join_contours(b, drawing, scale, fig, ids, first_curve, first_vertex, &top[first_top..]);

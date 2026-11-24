@@ -378,8 +378,7 @@ impl Shape<'_> {
     /// foreshortened piece gets the ellipses of its sections too (a sleeve seen
     /// end-on is round, not the sliver its drawing squeezes to). A part that
     /// ends before a joint (a sleeve above the elbow) is open there: when that
-    /// end comes towards the viewer, its opening is cut out, a rim's width in
-    /// from the edge, and what it covers (the arm inside) shows through.
+    /// end comes towards the viewer, it reports the opening (see `Opening`).
     pub fn limb_fill(&self, anchors: &[Anchor], scale: f64, toward: &[f64], adjust: &dyn Fn(&mut [Point2])) -> Option<LimbFill> {
         if !self.limb || self.bones.len() < 2 {
             return None;
@@ -426,16 +425,23 @@ impl Shape<'_> {
             if piece.len() >= 3 {
                 let t = toward.get(s).copied().unwrap_or(0.0);
                 if t.abs() > 0.05 {
-                    let sections = tube_sections(&piece, (anchors[s].x, anchors[s].y), dir(s), t.abs());
-                    if s + 1 == reach && reach < self.bones.len() - 1 && t > 0.05 {
-                        // the open end (the last section), a rim in from its edge
-                        if let Some(end) = sections.last() {
-                            let c = end.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
-                            let c = (c.0 / end.len() as f64, c.1 / end.len() as f64);
-                            openings.push(end.iter().map(|p| (c.0 + (p.0 - c.0) * OPEN, c.1 + (p.1 - c.1) * OPEN)).collect());
-                        }
+                    let (o, d) = ((anchors[s].x, anchors[s].y), dir(s));
+                    let sections = tube_sections(&piece, o, d);
+                    for &(at, across, centre) in &sections {
+                        out.push(ellipse(o, d, (at, centre), (across * t.abs(), across), (0.0, std::f64::consts::TAU)));
                     }
-                    out.extend(sections);
+                    // the open end (the last section), a rim in from its edge
+                    if s + 1 == reach
+                        && reach < self.bones.len() - 1
+                        && t > OPEN_FROM
+                        && let Some(&(at, across, centre)) = sections.last()
+                    {
+                        let (along, a) = (across * t * OPEN, across * OPEN);
+                        let half = std::f64::consts::FRAC_PI_2;
+                        let mut far = ellipse(o, d, (at, centre), (along, a), (half, 3.0 * half));
+                        far.push(from_bone(o, d, at, centre - a));
+                        openings.push(Opening { far });
+                    }
                 }
                 out.push(piece);
             }
@@ -482,25 +488,40 @@ impl Shape<'_> {
     }
 }
 
-/// A limb's fill on screen: pieces to merge into one outline, and openings to
-/// cut from it (wound against the pieces' merged outline).
+/// A limb's fill on screen: pieces to merge into one outline, and the open
+/// ends that face the viewer.
 #[derive(Debug, Clone)]
 pub struct LimbFill {
     pub pieces: Vec<Vec<Point2>>,
-    pub openings: Vec<Vec<Point2>>,
+    pub openings: Vec<Opening>,
+}
+
+/// An open end of a limb part (a sleeve's hem) turned towards the viewer:
+/// the far arc of its edge, a line on the part (the near arc is the part's
+/// own outline). The part keeps covering what is inside it (showing the arm
+/// through the opening read as a lid on a tube, and broke where the bone
+/// points straight at the viewer and its screen direction is noise).
+#[derive(Debug, Clone)]
+pub struct Opening {
+    pub far: Vec<Point2>,
 }
 
 /// The share of an open end's width that is opening (the rest is rim).
 const OPEN: f64 = 0.8;
+/// How far an open end must turn to the viewer (|cos| of its bone to the line
+/// of sight) before its far edge is drawn; below, the arc lies along the
+/// part's own end and doubles its line.
+const OPEN_FROM: f64 = 0.35;
 /// How much wider than its median width a tube section may be.
 const WIDEST: f64 = 1.15;
 
-/// The screen ellipses of a tube's cross-sections along a piece of limb: at
-/// evenly spaced sections across the bone (axis through `origin` along unit
-/// `d`), as wide as the piece there and `toward` times that along the bone.
-fn tube_sections(piece: &[Point2], origin: Point2, d: Point2, toward: f64) -> Vec<Vec<Point2>> {
+/// A tube's cross-sections along a piece of limb, in the bone's frame (axis
+/// through `origin` along unit `d`): (position along, half-width across,
+/// centre across) at evenly spaced sections, as wide as the piece there but
+/// at most WIDEST times its median (a sleeve's top widens into the shoulder,
+/// which is not part of the tube).
+fn tube_sections(piece: &[Point2], origin: Point2, d: Point2) -> Vec<(f64, f64, f64)> {
     const SECTIONS: usize = 12;
-    const STEPS: usize = 24;
     let local: Vec<(f64, f64)> =
         piece.iter().map(|p| ((p.0 - origin.0) * d.0 + (p.1 - origin.1) * d.1, (p.1 - origin.1) * d.0 - (p.0 - origin.0) * d.1)).collect();
     let (lo, hi) = local.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.0), b.max(p.0)));
@@ -520,26 +541,27 @@ fn tube_sections(piece: &[Point2], origin: Point2, d: Point2, toward: f64) -> Ve
             found.push((t, (qmax - qmin) * 0.5, (qmax + qmin) * 0.5));
         }
     }
-    // a tube as wide as the piece is typically: a sleeve's top widens into the
-    // shoulder, which is not part of the tube
     let mut widths: Vec<f64> = found.iter().map(|f| f.1).collect();
     widths.sort_by(f64::total_cmp);
     let typical = widths.get(widths.len() / 2).copied().unwrap_or(0.0) * WIDEST;
-    let mut out = Vec::new();
-    for (t, across, centre) in found {
-        let across = across.min(typical);
-        let along = across * toward;
-        out.push(
-            (0..STEPS)
-                .map(|i| {
-                    let (s, c) = m::sin_cos(i as f64 * std::f64::consts::TAU / STEPS as f64);
-                    let (u, v) = (t + along * c, centre + across * s);
-                    (origin.0 + u * d.0 - v * d.1, origin.1 + u * d.1 + v * d.0)
-                })
-                .collect(),
-        );
-    }
-    out
+    found.into_iter().map(|(t, across, centre)| (t, across.min(typical), centre)).collect()
+}
+
+/// A point of the bone's frame (along, across) on screen.
+fn from_bone(origin: Point2, d: Point2, u: f64, v: f64) -> Point2 {
+    (origin.0 + u * d.0 - v * d.1, origin.1 + u * d.1 + v * d.0)
+}
+
+/// An ellipse in the bone's frame: centre (t, centre), half-axes `along` and
+/// `across`, from angle `from` to `to` (radians, 0 = along the bone).
+fn ellipse(origin: Point2, d: Point2, (t, centre): (f64, f64), (along, across): (f64, f64), (from, to): (f64, f64)) -> Vec<Point2> {
+    const STEPS: usize = 24;
+    (0..STEPS)
+        .map(|i| {
+            let (s, c) = m::sin_cos(from + (to - from) * i as f64 / STEPS as f64);
+            from_bone(origin, d, t + along * c, centre + across * s)
+        })
+        .collect()
 }
 
 /// Smooth a closed outline near given joints: resampled evenly, then each

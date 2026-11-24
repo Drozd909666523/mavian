@@ -229,8 +229,11 @@ fn a_foreshortened_sleeve_is_a_tube_open_at_its_end() {
     // its end ahead of the arm's: open where it comes towards the viewer
     assert!(flat.openings.is_empty() && away.openings.is_empty());
     assert_eq!(towards.openings.len(), 1);
-    assert!(inside_any(&towards.openings, (0.0, 0.12)), "the opening is at the end of the sleeve");
-    assert!(!inside_any(&towards.openings, (0.095, 0.12)), "a rim is left around it");
+    // the far arc of its edge: towards the shoulder from the end, a rim in
+    let far = &towards.openings[0].far;
+    let (lo, hi) = far.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.1), b.max(p.1)));
+    let wide = far.iter().map(|p| p.0.abs()).fold(0.0, f64::max);
+    assert!(lo > 0.02 && hi < 0.125 && (0.07..0.09).contains(&wide), "{lo} {hi} {wide}");
 }
 
 #[test]
