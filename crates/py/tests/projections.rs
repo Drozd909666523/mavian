@@ -42,13 +42,13 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     let drawing = model.drawing.as_ref().unwrap();
     assert!(drawing.parts().len() >= 20);
     // the head and the hands also read the partial rows from above and below,
-    // the hands also the partial three-quarter pages
+    // the hands, hair and visible face also have three-quarter views
     let rows = [
         "head", "face", "ear_l", "ear_r", "mouth", "eye_l", "eye_r", "iris_l", "iris_r", "brow_l", "brow_r", "hair",
     ];
     for p in drawing.parts() {
         let DrawKind::Contour { keys, .. } = &p.kind else { panic!("{} is not a drawn contour", p.name) };
-        let expected = if p.name.starts_with("hand_") {
+        let expected = if p.name.starts_with("hand_") || matches!(p.name.as_str(), "hair" | "face") {
             40
         } else if rows.contains(&p.name.as_str()) {
             20
@@ -219,6 +219,53 @@ fn edge_distance(p: (f64, f64), t: &[(f64, f64); 3]) -> f64 {
             mavian_core::m::hypot(p.0 - a.0 - d.0 * u, p.1 - a.1 - d.1 * u)
         })
         .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn head_parts_keep_their_visible_regions_through_both_profiles() {
+    let shot = shots().remove(0).1;
+    let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
+    let head = drawing.part("head").unwrap() as u32 + 1;
+    let timeline = shot.timeline();
+    let cpu = mavian_cpu::Cpu::with_threads(2);
+    let layers = mavian_frame::Layers { ids: true, lines: false, paint: false };
+    let (width, height) = (shot.size.0 as usize, shot.size.1 as usize);
+    // At this shot's scale a 1.875-degree turn moves the edge of the head
+    // about two pixels. An entire 5x5 interior patch changing ownership
+    // between frames exposes a layer swap, even when the silhouette agrees.
+    let solid = |rgba: &[u8], x: usize, y: usize| {
+        let pixel = |x, y| &rgba[4 * (y * width + x)..][..4];
+        let centre = pixel(x, y);
+        (y - 2..=y + 2).all(|row| (x - 2..=x + 2).all(|col| pixel(col, row) == centre))
+    };
+    for frames in [46..=50, 138..=145] {
+        let mut previous: Option<Vec<u8>> = None;
+        for n in frames {
+            let f = shot.frame(&timeline, n);
+            let rgba = cpu.render(&shot, &f, layers);
+            if let Some(old) = &previous {
+                let mesh = mavian_frame::build(&shot, &f);
+                let points = triangles(&shot, &f, &mesh, head);
+                assert!(!points.is_empty());
+                let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+                for &(x, y) in points.iter().flatten() {
+                    left = left.min(x as usize);
+                    top = top.min(y as usize);
+                    right = right.max(x as usize);
+                    bottom = bottom.max(y as usize);
+                }
+                for y in top.max(2)..=bottom.min(height - 3) {
+                    for x in left.max(2)..=right.min(width - 3) {
+                        let i = 4 * (y * width + x);
+                        if old[i..i + 4] != rgba[i..i + 4] {
+                            assert!(!(solid(old, x, y) && solid(&rgba, x, y)), "part switched at frame {n}, pixel ({x}, {y})");
+                        }
+                    }
+                }
+            }
+            previous = Some(rgba);
+        }
+    }
 }
 
 #[test]

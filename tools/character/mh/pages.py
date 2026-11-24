@@ -495,9 +495,7 @@ def main():
     # stretched onto its bones reads the level page
     views.update({f"{recipe['name']}_{name}_pitch{p:+d}": (yaw, p, recipe["pages"].get("rows")) for p in rows for yaw, name in MAIN.items()})
     if "--quarter-parts" in sys.argv:
-        # three-quarter views of some parts only, level and in the rows (the
-        # hands: a flat hand seen at 45 degrees is edge-on or flat, no blend
-        # of front and side gives it)
+        # Three-quarter views of the selected parts, level and in the rows.
         for p in [0] + rows:
             suffix = f"_pitch{p:+d}" if p else ""
             views.update({f"{recipe['name']}_{name}_parts{suffix}": (yaw, p, recipe["pages"]["quarter_parts"]) for yaw, name in QUARTERS.items()})

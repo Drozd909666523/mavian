@@ -21,9 +21,8 @@ for side in ("l", "r"):
 FEET = [("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")]
 
 
-ROWS = (-60, -30, 30, 60)   # pitch rows of pages, degrees (+: seen from above); they are
-                            # partial: the head and the hands only (recipe pages.rows),
-                            # the three-quarter pages the hands only
+# Partial pitch rows for the head and hands, in degrees (positive from above).
+ROWS = (-60, -30, 30, 60)
 
 
 def pages(names, pitch=0):
@@ -44,8 +43,7 @@ def poses(model):
 
 
 def parts(names):
-    """Partial three-quarter pages, level and in the rows: the hands only
-    (recipe pages.quarter_parts)."""
+    """Three-quarter views of the hands, hair and visible face at every pitch."""
     return {(angle, p): Projection.from_svg(ASSET_DIR / f"ren_{name}_parts{f'_pitch{p:+d}' if p else ''}.svg")
             for p in (0,) + ROWS for angle, name in names.items()}
 
