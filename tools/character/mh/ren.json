@@ -261,7 +261,10 @@
         "mode": "visible",
         "order": 1,
         "root": "tee",
-        "clean": 0.005
+        "clean": 0.005,
+        "absorb": [
+          "arm_l"
+        ]
       },
       "arm_r": {
         "bind": [
@@ -284,7 +287,10 @@
         "mode": "visible",
         "order": 1,
         "root": "tee",
-        "clean": 0.005
+        "clean": 0.005,
+        "absorb": [
+          "arm_r"
+        ]
       },
       "hand_l": {
         "bind": [

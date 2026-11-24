@@ -407,12 +407,12 @@ def main():
             # each entry: the part, the chain it follows, and for a part cut off
             # along that chain ("counter"), the part it was cut from
             for entry in rule.get("follow", []):
-                source_part = entry.get("from", entry["part"])
-                if source_part not in selected:
-                    continue
-                verts = np.unique(selected[source_part])
                 chain, counter = entry["chain"], entry.get("counter", False)
                 for s in ("l", "r"):
+                    source_part = entry.get("from", entry["part"]).replace("{s}", s)
+                    if source_part not in selected:
+                        continue
+                    verts = np.unique(selected[source_part])
                     side = np.array([(co[i][0] > 0) == (s == "l") for i in verts])
                     names = [j + "_" + s for j in FOLLOW_CHAINS[chain]]
                     split = 0.45 if counter else 0.55   # where the split leaves vertices to each side

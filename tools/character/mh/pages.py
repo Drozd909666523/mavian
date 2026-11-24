@@ -22,6 +22,10 @@ its own part: a notch has no counterpart between views and only slides.
 "hidden_by" lists parts of other groups that also hide a "visible" part (the
 neck under the jaw: seen from behind and below, the lips are nearest among the
 head's parts only through the opening of the neck).
+"absorb" lists parts drawn under this one (the arm under its sleeve) whose
+thin strips beside it, up to 2 x ABSORB wide, it covers: hidden by a third
+part on the page (the shirt at the armpit), they show once that one moves;
+they also follow other joints as this part does.
 "clean" (metres) opens and closes a part's mask by that radius and smooths
 its outline: fitted clothes have small folds and slivers a drawing would not.
 Pure Python with numpy and Pillow.
@@ -198,6 +202,7 @@ def contour(mask, raster, eps, smooth=0.0):
     return points
 
 
+ABSORB = 0.006   # metres, see "absorb"
 PAGE_SETS = ("rows", "quarter_parts")   # which pages hold which parts: not the truth
 
 
@@ -225,6 +230,7 @@ def shapes_in(recipe, solids, view):
     px = spec.get("pixels_per_metre", 2500.0)
     eps = spec.get("simplify", 0.0006)
     shapes = {}
+    masks = {}
     groups = {}
     solids = merged(recipe, solids)
     for name, part in spec["parts"].items():
@@ -272,6 +278,14 @@ def shapes_in(recipe, solids, view):
                 # (opening, then closing), then the outline is smoothed along
                 r = int(round(part["clean"] * raster.px))
                 mask = closing(opening(mask, r), r)
+            for other in part.get("absorb", []):
+                # thin strips of a part under this one that stick out beside it
+                # (the arm by a sleeve at the armpit, hidden by the shirt on the
+                # page, bare once the shirt moves): this part covers them
+                if other in masks:
+                    rest = masks[other] & ~mask
+                    mask = mask | (rest & ~opening(rest, int(round(ABSORB * raster.px))))
+            masks[name] = mask
             outline = contour(mask, raster, eps, part.get("clean", 0.0) * 0.5)
             if outline:
                 shapes[name] = outline
@@ -464,32 +478,34 @@ def main():
     solids, joints = load(recipe)
     for name, follow in follow_fits(recipe).items():
         recipe["pages"]["parts"][name]["follow"] = follow
-    views = {(yaw, 0): f"{recipe['name']}_{name}" for yaw, name in MAIN.items()}
+    for name, part in recipe["pages"]["parts"].items():
+        # what a part covers moves with it where it covers it (the arm's skin
+        # under its sleeve holds back with the sleeve, so none shows past it)
+        for other in part.get("absorb", []):
+            if part.get("follow"):
+                recipe["pages"]["parts"][other]["follow"] = part["follow"]
+    # page name: (yaw, pitch, the parts a partial page holds or None)
+    views = {f"{recipe['name']}_{name}": (yaw, 0, None) for yaw, name in MAIN.items()}
     target = ROOT / "assets"
     if "--quarter" in sys.argv:
-        views.update({(yaw, 0): f"{recipe['name']}_{name}" for yaw, name in QUARTERS.items()})
-    if "--rows" in sys.argv:
-        # rows of pages seen from above and below (pitch degrees, + = camera above)
-        rows = [int(p) for p in sys.argv[sys.argv.index("--rows") + 1].split(",")]
-        views.update({(yaw, p): f"{recipe['name']}_{name}_pitch{p:+d}" for p in rows for yaw, name in MAIN.items()})
-    if "--grid" in sys.argv:
-        recipe["pages"].pop("rows", None)   # true views draw every part
-        target = ROOT / "out" / "characters" / recipe["name"] / "views"
-        target.mkdir(parents=True, exist_ok=True)
-        views = {(yaw, pitch): f"yaw{yaw:+04d}_pitch{pitch:+03d}" for pitch in (-30, 0, 30) for yaw in range(-180, 180, 15)}
-    # rows from above and below hold the parts that only turn on one joint
-    # (head, hands): a limb stretched onto its bones reads the level page
-    only = {view: recipe["pages"].get("rows") for view in views if view[1] != 0}
+        views.update({f"{recipe['name']}_{name}": (yaw, 0, None) for yaw, name in QUARTERS.items()})
+    rows = [int(p) for p in sys.argv[sys.argv.index("--rows") + 1].split(",")] if "--rows" in sys.argv else []
+    # rows of pages seen from above and below (pitch degrees, + = camera above)
+    # hold the parts that only turn on one joint (head, hands): a limb
+    # stretched onto its bones reads the level page
+    views.update({f"{recipe['name']}_{name}_pitch{p:+d}": (yaw, p, recipe["pages"].get("rows")) for p in rows for yaw, name in MAIN.items()})
     if "--quarter-parts" in sys.argv:
         # three-quarter views of some parts only, level and in the rows (the
         # hands: a flat hand seen at 45 degrees is edge-on or flat, no blend
         # of front and side gives it)
-        pitches = [0] + [p for _, p in views if p != 0]
-        for p in sorted(set(pitches)):
+        for p in [0] + rows:
             suffix = f"_pitch{p:+d}" if p else ""
-            views.update({(yaw, p): f"{recipe['name']}_{name}_parts{suffix}" for yaw, name in QUARTERS.items()})
-            only.update({(yaw, p): recipe["pages"]["quarter_parts"] for yaw in QUARTERS})
-    jobs = [(recipe, solids, joints, yaw, pitch, name, target, only.get((yaw, pitch))) for (yaw, pitch), name in views.items()]
+            views.update({f"{recipe['name']}_{name}_parts{suffix}": (yaw, p, recipe["pages"]["quarter_parts"]) for yaw, name in QUARTERS.items()})
+    if "--grid" in sys.argv:
+        target = ROOT / "out" / "characters" / recipe["name"] / "views"
+        target.mkdir(parents=True, exist_ok=True)
+        views = {f"yaw{yaw:+04d}_pitch{pitch:+03d}": (yaw, pitch, None) for pitch in (-30, 0, 30) for yaw in range(-180, 180, 15)}
+    jobs = [(recipe, solids, joints, yaw, pitch, name, target, only) for name, (yaw, pitch, only) in views.items()]
     with multiprocessing.Pool(min(len(jobs), os.cpu_count() or 1)) as pool:
         for written in pool.imap(write_page, jobs):
             print("wrote", written.relative_to(ROOT))
