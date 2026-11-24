@@ -48,7 +48,7 @@ MAIN = {0: "front", 90: "right", -180: "back", -90: "left"}
 QUARTERS = {45: "right_front", -45: "left_front", 135: "right_back", -135: "left_back"}
 # How far each layer sits behind its neighbours where they meet, metres: the
 # neck behind the head, a leg behind the jacket's hem, a boot behind the trousers.
-INSETS = {"head": 0.0, "neck": 0.035, "torso": 0.012, "pelvis": 0.012, "arm": 0.02, "hand": 0.035, "leg": 0.04, "foot": 0.06}
+INSETS = {"head": 0.0, "neck": 0.025, "torso": 0.012, "pelvis": 0.012, "arm": 0.02, "hand": 0.035, "leg": 0.04, "foot": 0.06}
 
 
 def follow_fits(recipe):
@@ -250,7 +250,16 @@ def shapes_in(recipe, solids, view):
                 sub = Raster(raster.x0, raster.y1, 0, 0, raster.px)
                 sub.w, sub.h = raster.w, raster.h
                 mask = sub.nearest([solids[name]] + [solids[n] for n in others], view) == 0
-                outline = contour(mask, raster, eps)
+                if part.get("tuck"):
+                    # it goes on under what covers it by this much (metres): a
+                    # neck drawn on below the collar, so the shirt's edge and
+                    # the neck's need not meet exactly between views
+                    full = sub.coverage(solids[name], view)
+                    mask = mask | (full & dilate(mask, int(round(part["tuck"] * raster.px))))
+                if part.get("clean"):
+                    r = int(round(part["clean"] * raster.px))
+                    mask = closing(opening(mask, r), r)
+                outline = contour(mask, raster, eps, part.get("clean", 0.0) * 0.5)
                 if outline:
                     shapes[name] = outline
                 continue
@@ -295,6 +304,21 @@ def shapes_in(recipe, solids, view):
 def opening(mask, radius):
     """Morphological opening: removes spikes and slivers thinner than 2 * radius."""
     return ~closing(~np.pad(mask, 1), radius)[1:-1, 1:-1] if radius >= 1 else mask
+
+
+def dilate(mask, radius):
+    """Grow a mask by radius pixels (octagonal kernel)."""
+    if radius < 1:
+        return mask
+    pad = radius + 1
+    m = np.pad(mask, pad)
+    for k in range(radius):
+        shifts = ((1, 0), (-1, 0), (0, 1), (0, -1)) if k % 2 == 0 else [(dj, di) for dj in (-1, 0, 1) for di in (-1, 0, 1)]
+        n = m.copy()
+        for dj, di in shifts:
+            n = n | np.roll(np.roll(m, dj, 0), di, 1)
+        m = n
+    return m[pad:-pad, pad:-pad]
 
 
 def closing(mask, radius):

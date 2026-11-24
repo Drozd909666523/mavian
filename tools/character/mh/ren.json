@@ -241,7 +241,8 @@
           "sleeve_l",
           "sleeve_r"
         ],
-        "clean": 0.005
+        "clean": 0.005,
+        "tuck": 0.02
       },
       "arm_l": {
         "bind": [

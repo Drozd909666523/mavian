@@ -511,8 +511,18 @@ pub(super) fn draw(
     let layers: Vec<&str> = (0..drawing.parts().len()).map(|k| drawing.layer(k, sheet.rig)).collect();
     let mut rank = vec![0usize; layers.len()];
     let mut base = BTreeMap::<&str, usize>::new();
+    // a layer's depth comes from its part binding the longest chain (the
+    // shirt's pelvis-to-neck, not the jeans' pelvis alone: a bent back
+    // brings the shirt's top forward and the neck with it)
+    let chain_len = |k: usize| match &drawing.parts()[k].kind {
+        DrawKind::Contour { bind, .. } => bind.len(),
+        DrawKind::Ribbon { joints, .. } => joints.len(),
+    };
     for (k, layer) in layers.iter().enumerate() {
-        base.entry(layer).or_insert(k);
+        let entry = base.entry(layer).or_insert(k);
+        if chain_len(k) > chain_len(*entry) {
+            *entry = k;
+        }
         let mut members: Vec<usize> = (0..layers.len()).filter(|&j| layers[j] == *layer && shown(j)).collect();
         members.sort_by(|a, b| order(*a).total_cmp(&order(*b)).then(a.cmp(b)));
         rank[k] = members.iter().position(|&j| j == k).unwrap_or(0);
@@ -529,6 +539,9 @@ pub(super) fn draw(
     // end still sorts by its own depth. Tucked: on the nearest drawn page the
     // layer is drawn under every part of the layer that binds the parent joint
     // (an arm hanging beside the shirt is drawn over it, and keeps its depth).
+    // Limbs only: a wide chain (a neck) would take a parent joint deep inside
+    // the body (the chest, far back) and come out over the shirt seen from
+    // behind.
     let tucked = |k: usize, parent: usize| {
         let own = order(k);
         let mut covered = false;
@@ -556,6 +569,7 @@ pub(super) fn draw(
             let mut anchors: Option<Vec<mavian_scene::Projected>> = joints.iter().map(|j| f.cam.project(fig.joints[*j])).collect();
             if let Some(a) = anchors.as_mut()
                 && joints.len() > 1
+                && shapes[*k].as_ref().is_some_and(|s| s.limb)
                 && let Some(parent) = sheet.rig.joints()[joints[0]].parent.as_deref().and_then(|p| sheet.rig.joint(p).ok())
                 && tucked(*k, parent)
                 && let Some(pp) = f.cam.project(fig.joints[parent])
