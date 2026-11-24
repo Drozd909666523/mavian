@@ -14,7 +14,7 @@ use std::fmt::Write;
 
 /// Drawing version: bump on any edit that changes the picture, otherwise
 /// the cache will serve old frames.
-pub const VERSION: &str = "preview-68";
+pub const VERSION: &str = "preview-69";
 
 /// bone subdivision step, world units
 const STEP: f64 = 0.05;

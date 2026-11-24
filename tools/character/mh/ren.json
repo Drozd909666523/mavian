@@ -236,7 +236,6 @@
         ],
         "fill": "#f0c9a6",
         "layer": "neck",
-        "root": "head",
         "against": [
           "tee",
           "sleeve_l",
@@ -357,7 +356,8 @@
         "hidden_by": [
           "neck",
           "tee"
-        ]
+        ],
+        "clean": 0.005
       },
       "ear_l": {
         "bind": [

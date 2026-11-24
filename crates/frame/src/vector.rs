@@ -248,7 +248,6 @@ fn join_contours(
             }
         }
     }
-    let fill_of: BTreeMap<u32, Option<Paint>> = drawing.parts().iter().enumerate().map(|(k, p)| (ids[k][0], p.style.fill.clone())).collect();
     // the part seen at a screen point: the nearest fill there
     let seen = |p: Point2| -> Option<u32> {
         let mut best: Option<(f64, u32)> = None;
@@ -350,7 +349,7 @@ fn join_contours(
                     [(p.0 + off.0, p.1 + off.1), (p.0 - off.0, p.1 - off.1)]
                         .iter()
                         .map(|q| seen(*q))
-                        .all(|s| s.is_none_or(|s| s == c.id || s == other || fill_of.get(&s) == fill_of.get(&c.id)))
+                        .all(|s| s.is_none_or(|s| s == c.id || s == other))
                 })
             })
             .collect();
