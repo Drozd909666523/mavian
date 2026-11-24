@@ -30,6 +30,9 @@ fn add_polygon(builder: &mut lyon_tessellation::path::path::Builder, points: &[P
     }
     builder.end(true);
 }
+fn signed_area(p: &[Point2]) -> f64 {
+    (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); a.0 * b.1 - b.0 * a.1 }).sum::<f64>() * 0.5
+}
 fn polygon_area(p: &[Point2]) -> f64 {
     (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); a.0 * b.1 - b.0 * a.1 }).sum::<f64>().abs() * 0.5
 }
@@ -543,27 +546,47 @@ pub(super) fn draw(
                 }
                 if part.style.fill.is_some() {
                     let limb = if bind.len() > 1 {
+                        // how much each bone points at the viewer, from its
+                        // foreshortening (projected over true length)
+                        let toward: Vec<f64> = bind
+                            .windows(2)
+                            .zip(anchors.windows(2))
+                            .map(|(j, a)| {
+                                let length = (fig.joints[j[1]] - fig.joints[j[0]]).length() * 0.5 * (a[0].scale + a[1].scale);
+                                let ratio = (m::hypot(a[1].x - a[0].x, a[1].y - a[0].y) / length.max(1e-9)).min(1.0);
+                                let nearer = if a[1].depth < a[0].depth { 1.0 } else { -1.0 };
+                                nearer * (1.0 - ratio * ratio).max(0.0).sqrt()
+                            })
+                            .collect();
                         let anchors: Vec<mavian_rig::Anchor> = anchors.iter().map(|a| mavian_rig::Anchor { x: a.x, y: a.y, scale: a.scale }).collect();
-                        shape.limb_fill(&anchors, scale, &follow)
+                        shape.limb_fill(&anchors, scale, &toward, &follow)
                     } else {
                         None
                     };
-                    let normalize = limb.is_some();
                     let polygons: Vec<Vec<Point2>> = match limb {
-                        // the pieces merged into one outline, smoothed where they meet
-                        Some(pieces) => {
+                        // the pieces merged into one outline, smoothed where they
+                        // meet, wound one way; openings the other, so they cut holes
+                        Some(limb) => {
                             let anchors: Vec<mavian_rig::Anchor> = anchors.iter().map(|a| mavian_rig::Anchor { x: a.x, y: a.y, scale: a.scale }).collect();
                             let joints: Vec<(Point2, f64)> = shape.cap_centres(&anchors, scale).into_iter().map(|(_, c, r)| (c, r)).collect();
-                            let merged = boundaries(&paths_union(&pieces, true));
+                            let merged = boundaries(&paths_union(&limb.pieces, true));
                             let outer = merged.into_iter().max_by(|a, b| polygon_area(a).total_cmp(&polygon_area(b)));
+                            let wound = |mut p: Vec<Point2>, sign: f64| {
+                                if signed_area(&p) * sign < 0.0 {
+                                    p.reverse();
+                                }
+                                p
+                            };
                             match outer {
-                                Some(o) => vec![mavian_rig::smooth_near(&o, &joints, 1.5, 1.0)],
-                                None => pieces,
+                                Some(o) => std::iter::once(wound(mavian_rig::smooth_near(&o, &joints, 1.5, 1.0), -1.0))
+                                    .chain(limb.openings.into_iter().map(|h| wound(h, 1.0)))
+                                    .collect(),
+                                None => limb.pieces.into_iter().map(|p| wound(p, -1.0)).collect(),
                             }
                         }
                         None => vec![points],
                     };
-                    fill(b, id, &polygons, normalize, true, &depth, style);
+                    fill(b, id, &polygons, false, true, &depth, style);
                 } else {
                     curve(b, id, &points, shape.closed, &depth, style);
                 }

@@ -368,7 +368,19 @@ impl Shape<'_> {
     /// a bend nor leave a gap on the outside. None for parts that are not limbs.
     /// `adjust` moves each placed piece (index by index with `points`) as the
     /// rest of the outline is moved after skinning (following other joints).
-    pub fn limb_fill(&self, anchors: &[Anchor], scale: f64, adjust: &dyn Fn(&mut [Point2])) -> Option<Vec<Vec<Point2>>> {
+    ///
+    ///
+    /// `toward` holds per bone how much it points at the viewer (cos of the
+    /// angle between the bone and the line of sight, positive when its far
+    /// joint is nearer; empty: all in the screen plane). A limb is a tube: each
+    /// cross-section across a bone is a circle, on screen an ellipse as wide as
+    /// the limb across the bone and |toward| times that along it, so a
+    /// foreshortened piece gets the ellipses of its sections too (a sleeve seen
+    /// end-on is round, not the sliver its drawing squeezes to). A part that
+    /// ends before a joint (a sleeve above the elbow) is open there: when that
+    /// end comes towards the viewer, its opening is cut out, a rim's width in
+    /// from the edge, and what it covers (the arm inside) shows through.
+    pub fn limb_fill(&self, anchors: &[Anchor], scale: f64, toward: &[f64], adjust: &dyn Fn(&mut [Point2])) -> Option<LimbFill> {
         if !self.limb || self.bones.len() < 2 {
             return None;
         }
@@ -387,6 +399,7 @@ impl Shape<'_> {
         // above the elbow) carry nothing
         let reach = (1..self.bones.len() - 1).find(|j| !caps.iter().any(|c| c.0 == *j)).unwrap_or(self.bones.len() - 1);
         let mut out = Vec::new();
+        let mut openings = Vec::new();
         for s in 0..reach {
             if m::hypot(anchors[s + 1].x - anchors[s].x, anchors[s + 1].y - anchors[s].y) < 1e-9 && self.bones.len() > 2 {
                 continue;
@@ -411,6 +424,19 @@ impl Shape<'_> {
                 }
             }
             if piece.len() >= 3 {
+                let t = toward.get(s).copied().unwrap_or(0.0);
+                if t.abs() > 0.05 {
+                    let sections = tube_sections(&piece, (anchors[s].x, anchors[s].y), dir(s), t.abs());
+                    if s + 1 == reach && reach < self.bones.len() - 1 && t > 0.05 {
+                        // the open end (the last section), a rim in from its edge
+                        if let Some(end) = sections.last() {
+                            let c = end.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
+                            let c = (c.0 / end.len() as f64, c.1 / end.len() as f64);
+                            openings.push(end.iter().map(|p| (c.0 + (p.0 - c.0) * OPEN, c.1 + (p.1 - c.1) * OPEN)).collect());
+                        }
+                    }
+                    out.extend(sections);
+                }
                 out.push(piece);
             }
         }
@@ -424,7 +450,7 @@ impl Shape<'_> {
                     .collect(),
             );
         }
-        Some(out)
+        Some(LimbFill { pieces: out, openings })
     }
     /// Joint discs of a limb on screen: (joint, centre, radius), at inner
     /// joints the drawing covers. Between drawn views the outline is
@@ -454,6 +480,66 @@ impl Shape<'_> {
         }
         caps
     }
+}
+
+/// A limb's fill on screen: pieces to merge into one outline, and openings to
+/// cut from it (wound against the pieces' merged outline).
+#[derive(Debug, Clone)]
+pub struct LimbFill {
+    pub pieces: Vec<Vec<Point2>>,
+    pub openings: Vec<Vec<Point2>>,
+}
+
+/// The share of an open end's width that is opening (the rest is rim).
+const OPEN: f64 = 0.8;
+/// How much wider than its median width a tube section may be.
+const WIDEST: f64 = 1.15;
+
+/// The screen ellipses of a tube's cross-sections along a piece of limb: at
+/// evenly spaced sections across the bone (axis through `origin` along unit
+/// `d`), as wide as the piece there and `toward` times that along the bone.
+fn tube_sections(piece: &[Point2], origin: Point2, d: Point2, toward: f64) -> Vec<Vec<Point2>> {
+    const SECTIONS: usize = 12;
+    const STEPS: usize = 24;
+    let local: Vec<(f64, f64)> =
+        piece.iter().map(|p| ((p.0 - origin.0) * d.0 + (p.1 - origin.1) * d.1, (p.1 - origin.1) * d.0 - (p.0 - origin.0) * d.1)).collect();
+    let (lo, hi) = local.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.0), b.max(p.0)));
+    let mut found = Vec::new();
+    for k in 0..SECTIONS {
+        let t = lo + (hi - lo) * (k as f64 + 0.5) / SECTIONS as f64;
+        let (mut qmin, mut qmax) = (f64::INFINITY, f64::NEG_INFINITY);
+        for i in 0..local.len() {
+            let (a, b) = (local[i], local[(i + 1) % local.len()]);
+            if (a.0 - t) * (b.0 - t) <= 0.0 && a.0 != b.0 {
+                let q = a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0);
+                qmin = qmin.min(q);
+                qmax = qmax.max(q);
+            }
+        }
+        if qmax > qmin {
+            found.push((t, (qmax - qmin) * 0.5, (qmax + qmin) * 0.5));
+        }
+    }
+    // a tube as wide as the piece is typically: a sleeve's top widens into the
+    // shoulder, which is not part of the tube
+    let mut widths: Vec<f64> = found.iter().map(|f| f.1).collect();
+    widths.sort_by(f64::total_cmp);
+    let typical = widths.get(widths.len() / 2).copied().unwrap_or(0.0) * WIDEST;
+    let mut out = Vec::new();
+    for (t, across, centre) in found {
+        let across = across.min(typical);
+        let along = across * toward;
+        out.push(
+            (0..STEPS)
+                .map(|i| {
+                    let (s, c) = m::sin_cos(i as f64 * std::f64::consts::TAU / STEPS as f64);
+                    let (u, v) = (t + along * c, centre + across * s);
+                    (origin.0 + u * d.0 - v * d.1, origin.1 + u * d.1 + v * d.0)
+                })
+                .collect(),
+        );
+    }
+    out
 }
 
 /// Smooth a closed outline near given joints: resampled evenly, then each

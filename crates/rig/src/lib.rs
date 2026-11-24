@@ -13,4 +13,4 @@ pub use rig::{Angles, Figure, Foot, Joint, Pose, PoseBuilder, Rig, RigError, Sid
 
 mod drawing;
 mod shape;
-pub use drawing::{Anchor, DrawKind, DrawPart, DrawStyle, Drawing, Follow, FollowedBone, partial_rotation, smooth_near, soften_new_corners, Key, Paint, PathCommand, Point2, Shape, VectorPath, skin, view_basis};
+pub use drawing::{Anchor, LimbFill, DrawKind, DrawPart, DrawStyle, Drawing, Follow, FollowedBone, partial_rotation, smooth_near, soften_new_corners, Key, Paint, PathCommand, Point2, Shape, VectorPath, skin, view_basis};

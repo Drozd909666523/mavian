@@ -188,6 +188,51 @@ fn only_corners_that_posing_made_are_softened() {
     assert!(kinked[15].1 > before[15].1 + 1e-4, "the kink's apex moves towards its neighbours");
 }
 
+fn inside_any(polygons: &[Vec<(f64, f64)>], p: (f64, f64)) -> bool {
+    polygons.iter().any(|poly| {
+        let mut c = false;
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) {
+                c = !c;
+            }
+        }
+        c
+    })
+}
+
+#[test]
+fn a_foreshortened_sleeve_is_a_tube_open_at_its_end() {
+    use mavian_rig::Anchor;
+    // a sleeve 0.2 wide over the upper 0.6 of an arm of two bones 1 long each
+    let rig = Rig::new(vec![Joint::root("a"), Joint::new("b", "a", (0.0, -1.0, 0.0)), Joint::new("c", "b", (0.0, -1.0, 0.0))], &[]).unwrap();
+    let sleeve = VectorPath::new(vec![C::Move((-0.1, 0.0)), C::Line((-0.1, -0.6)), C::Line((0.1, -0.6)), C::Line((0.1, 0.0)), C::Close]).unwrap();
+    let part = DrawPart {
+        name: "sleeve".into(),
+        kind: DrawKind::Contour { bind: vec![0, 1, 2], view: 0, keys: vec![Key::new(0.0, 0.0, Some(sleeve))], morphs: BTreeMap::new(), variants: BTreeMap::new(), anchor: None },
+        style: DrawStyle::default(),
+    };
+    let d = Drawing::new(vec![part], Vec::new(), &rig).unwrap();
+    let s = d.shape(0, 0.0, 0.0, &BTreeMap::new(), None).unwrap();
+    assert!(s.limb);
+    // the upper arm points almost at the viewer: it projects to a fifth of its length
+    let anchors = [Anchor { x: 0.0, y: 0.0, scale: 1.0 }, Anchor { x: 0.0, y: 0.2, scale: 1.0 }, Anchor { x: 0.0, y: 1.2, scale: 1.0 }];
+    let flat = s.limb_fill(&anchors, 1.0, &[], &|_| {}).unwrap();
+    let towards = s.limb_fill(&anchors, 1.0, &[0.98, 0.0], &|_| {}).unwrap();
+    let away = s.limb_fill(&anchors, 1.0, &[-0.98, 0.0], &|_| {}).unwrap();
+    // squeezed along the bone the drawing is 0.12 long; as a tube it is round
+    assert!(!inside_any(&flat.pieces, (0.0, -0.06)) && !inside_any(&flat.pieces, (0.0, 0.18)));
+    for fill in [&towards, &away] {
+        assert!(inside_any(&fill.pieces, (0.0, -0.06)) && inside_any(&fill.pieces, (0.0, 0.18)), "round seen end-on");
+        assert!(!inside_any(&fill.pieces, (0.0, 0.25)), "no longer than the tube");
+    }
+    // its end ahead of the arm's: open where it comes towards the viewer
+    assert!(flat.openings.is_empty() && away.openings.is_empty());
+    assert_eq!(towards.openings.len(), 1);
+    assert!(inside_any(&towards.openings, (0.0, 0.12)), "the opening is at the end of the sleeve");
+    assert!(!inside_any(&towards.openings, (0.095, 0.12)), "a rim is left around it");
+}
+
 #[test]
 fn a_bent_limb_fills_like_a_round_joined_stroke() {
     use mavian_rig::Anchor;
@@ -204,7 +249,7 @@ fn a_bent_limb_fills_like_a_round_joined_stroke() {
     assert!(s.limb);
     // screen, y down: down to the elbow, then to the right
     let anchors = [Anchor { x: 0.0, y: 0.0, scale: 1.0 }, Anchor { x: 0.0, y: 1.0, scale: 1.0 }, Anchor { x: 1.0, y: 1.0, scale: 1.0 }];
-    let polygons = s.limb_fill(&anchors, 1.0, &|_| {}).unwrap();
+    let polygons = s.limb_fill(&anchors, 1.0, &[], &|_| {}).unwrap().pieces;
     let inside = |p: (f64, f64)| {
         polygons.iter().any(|poly| {
             let mut c = false;
