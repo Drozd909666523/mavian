@@ -116,6 +116,10 @@
           "chain": "arm"
         },
         {
+          "part": "tee",
+          "chain": "leg"
+        },
+        {
           "part": "hips",
           "chain": "leg"
         },

@@ -235,13 +235,45 @@ fn join_contours(
     top: &[Vertex],
 ) {
     let mut triangles = BTreeMap::<u32, Vec<[Point2; 3]>>::new();
+    let mut deep = BTreeMap::<u32, (Vec<[(f64, f64, f64); 3]>, (Point2, Point2))>::new();
     for t in b.out[first_vertex..].as_chunks::<3>().0.iter().chain(top.as_chunks::<3>().0) {
-        let points: Option<Vec<_>> =
-            t.iter().map(|v| b.cam.project(Vec3 { x: v.pos[0] as f64, y: v.pos[1] as f64, z: v.pos[2] as f64 }).map(|p| (p.x, p.y))).collect();
+        let points: Option<Vec<_>> = t.iter().map(|v| b.cam.project(Vec3 { x: v.pos[0] as f64, y: v.pos[1] as f64, z: v.pos[2] as f64 })).collect();
         if let Some(p) = points {
-            triangles.entry(t[0].id).or_default().push([p[0], p[1], p[2]]);
+            triangles.entry(t[0].id).or_default().push([(p[0].x, p[0].y), (p[1].x, p[1].y), (p[2].x, p[2].y)]);
+            let e = deep.entry(t[0].id).or_insert((Vec::new(), ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY))));
+            e.0.push([(p[0].x, p[0].y, p[0].depth), (p[1].x, p[1].y, p[1].depth), (p[2].x, p[2].y, p[2].depth)]);
+            for q in &p {
+                e.1.0 = (e.1.0.0.min(q.x), e.1.0.1.min(q.y));
+                e.1.1 = (e.1.1.0.max(q.x), e.1.1.1.max(q.y));
+            }
         }
     }
+    let fill_of: BTreeMap<u32, Option<Paint>> = drawing.parts().iter().enumerate().map(|(k, p)| (ids[k][0], p.style.fill.clone())).collect();
+    // the part seen at a screen point: the nearest fill there
+    let seen = |p: Point2| -> Option<u32> {
+        let mut best: Option<(f64, u32)> = None;
+        for (id, (ts, (lo, hi))) in &deep {
+            if p.0 < lo.0 || p.1 < lo.1 || p.0 > hi.0 || p.1 > hi.1 {
+                continue;
+            }
+            for t in ts {
+                let det = (t[1].0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (t[1].1 - t[0].1);
+                if det.abs() < 1e-12 {
+                    continue;
+                }
+                let u = ((p.0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (p.1 - t[0].1)) / det;
+                let v = ((t[1].0 - t[0].0) * (p.1 - t[0].1) - (p.0 - t[0].0) * (t[1].1 - t[0].1)) / det;
+                if u < 0.0 || v < 0.0 || u + v > 1.0 {
+                    continue;
+                }
+                let depth = t[0].2 + (t[1].2 - t[0].2) * u + (t[2].2 - t[0].2) * v;
+                if best.is_none_or(|(d, _)| depth < d) {
+                    best = Some((depth, *id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    };
     let inside = |p: Point2, id: u32| {
         triangles.get(&id).is_some_and(|ts| {
             ts.iter().any(|t| {
@@ -289,21 +321,36 @@ fn join_contours(
     }
     let curves = b.curves.split_off(first_curve);
     for c in curves {
-        let hidden: Vec<_> = c
-            .points
-            .iter()
-            .map(|p| {
-                b.cam.project(*p).is_some_and(|p| {
-                    joins.iter().any(|(a, z, center, r)| {
-                        let other = if c.id == *a {
-                            *z
-                        } else if c.id == *z {
-                            *a
-                        } else {
-                            return false;
-                        };
-                        length(sub((p.x, p.y), *center)) < *r && inside((p.x, p.y), other)
-                    })
+        let screen: Vec<Option<Point2>> = c.points.iter().map(|p| b.cam.project(*p).map(|p| (p.x, p.y))).collect();
+        let n = screen.len();
+        let hidden: Vec<_> = (0..n)
+            .map(|i| {
+                let Some(p) = screen[i] else { return false };
+                joins.iter().any(|(a, z, center, r)| {
+                    let other = if c.id == *a {
+                        *z
+                    } else if c.id == *z {
+                        *a
+                    } else {
+                        return false;
+                    };
+                    if length(sub(p, *center)) >= *r || !inside(p, other) {
+                        return false;
+                    }
+                    // a seam only where the joined part is what shows across the
+                    // line: a sleeve's hem over an arm hanging in front of the
+                    // shirt keeps its line
+                    let (prev, next) = (screen[(i + n - 1) % n].unwrap_or(p), screen[(i + 1) % n].unwrap_or(p));
+                    let d = sub(next, prev);
+                    let l = length(d);
+                    if l < 1e-9 {
+                        return true;
+                    }
+                    let off = (-d.1 / l * 1.5, d.0 / l * 1.5);
+                    [(p.0 + off.0, p.1 + off.1), (p.0 - off.0, p.1 - off.1)]
+                        .iter()
+                        .map(|q| seen(*q))
+                        .all(|s| s.is_none_or(|s| s == c.id || s == other || fill_of.get(&s) == fill_of.get(&c.id)))
                 })
             })
             .collect();
@@ -311,7 +358,6 @@ fn join_contours(
             b.curves.push(c);
             continue;
         }
-        let n = c.points.len();
         let start = if c.closed { hidden.iter().position(|h| *h).unwrap() + 1 } else { 0 };
         let mut run = Vec::new();
         for k in 0..=n {
