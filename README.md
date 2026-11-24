@@ -268,6 +268,7 @@ Draw pages in any editor that writes plain SVG (Inkscape works).
 | `data-follow="arm_l:0.17:0.75"` | Near a joint of another chain (joint:radius m:strength) the part turns partly with it: a shirt's shoulder with the raised arm; a negative strength holds back (a sleeve's top stays with the shirt) |
 | `data-view` | View joint |
 | `data-over='[["head","neck"]]'` on the root | Cover rules across layers for this page |
+| `data-mavian-parts="head hand_l"` on the root | A partial page: views of these parts only (a listed part it lacks is hidden there); other parts take no view from it. Their draw order among the rest follows the full page of the nearest yaw |
 | `data-guide="true"` | Ignored helper art |
 
 The root needs a `viewBox`. `data-mavian-scale` is metres per SVG unit (default

@@ -41,9 +41,52 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     assert!(joints[model.rig.joint("toe_l").unwrap()].y.abs() < 2e-3, "toes on the ground");
     let drawing = model.drawing.as_ref().unwrap();
     assert!(drawing.parts().len() >= 20);
+    // the head and the hands also read the partial rows from above and below
+    let rows = [
+        "hand_l", "hand_r", "head", "face", "ear_l", "ear_r", "mouth", "eye_l", "eye_r", "iris_l", "iris_r", "brow_l", "brow_r", "hair",
+    ];
     for p in drawing.parts() {
         let DrawKind::Contour { keys, .. } = &p.kind else { panic!("{} is not a drawn contour", p.name) };
-        assert_eq!(keys.len(), 4, "{}: one view per page", p.name);
+        let expected = if rows.contains(&p.name.as_str()) { 20 } else { 4 };
+        assert_eq!(keys.len(), expected, "{}: one view per page it is drawn on", p.name);
+    }
+}
+
+#[test]
+fn partial_pages_add_views_of_their_parts_only_and_keep_the_draw_order() {
+    let rows = r#"
+marks={'root':(0,0),'tip':(0.2,1)}
+stripe=Contour('stripe','root',Path.polygon([(-0.1,0.2),(0.1,0.2),(0.1,0.7),(-0.1,0.7)]),fill='#ddaa77')
+body=Contour('body',['root','tip'],Path.polygon([(-0.2,0),(0.3,0),(0.3,1.2),(-0.2,1.2)]).mark('corner',(0.3,0)),fill='#558899')
+pages[(0,30)]=Projection(marks,[stripe],covers=['stripe'])
+pages[(0,-30)]=Projection(marks,[body],covers=['stripe','body'])
+"#;
+    let shot = load(&INPUT.replace("model=Model.from_projections", &format!("{rows}
+model=Model.from_projections"))).unwrap();
+    let drawing = shot.actors[0].model.drawing.as_ref().unwrap();
+    let keys = |name: &str| {
+        let DrawKind::Contour { keys, .. } = &drawing.parts()[drawing.part(name).unwrap()].kind else { unreachable!() };
+        keys.iter().map(|k| (k.pitch, k.path.is_some(), k.order)).collect::<Vec<_>>()
+    };
+    let stripe = keys("stripe");
+    let body = keys("body");
+    assert_eq!(stripe.len(), 6, "four level pages and both rows: {stripe:?}");
+    assert_eq!(body.len(), 5, "the row from above does not cover the body: {body:?}");
+    // on the front page the stripe is drawn over the body (order 1); alone on
+    // the partial page it keeps that place rather than going under it
+    assert!(stripe.contains(&(30.0, true, 1.0)), "{stripe:?}");
+    assert!(stripe.iter().any(|k| k.0 == -30.0 && !k.1), "listed but not drawn: hidden there: {stripe:?}");
+    assert!(body.contains(&(-30.0, true, 0.0)), "{body:?}");
+    for (source, message) in [
+        ("pages[(0,30)]=Projection(marks,[stripe],covers=['body'])", "only the parts it covers"),
+        ("pages[0]=Projection(pages[0].joints,[stripe,body],covers=['stripe','body'])", "must draw every part"),
+    ] {
+        let error = load(&INPUT.replace("model=Model.from_projections", &format!("{rows}
+{source}
+model=Model.from_projections")))
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains(message), "{source}: {error}");
     }
 }
 

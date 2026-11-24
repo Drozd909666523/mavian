@@ -2,7 +2,7 @@
 # Run the pixel check (and with --sheets the pictures) for rest and every check
 # pose of a recipe side by side, one process per pose, and print the summaries.
 #
-#   [MODEL=MODEL_PITCH] tools/character/mh/check_poses.sh tools/character/mh/ren.json TAG [--sheets] [pose ...]
+#   [MODEL=MODEL_8] tools/character/mh/check_poses.sh tools/character/mh/ren.json TAG [--sheets] [pose ...]
 #
 # The true views are cached (out/characters/<name>/truth-cache), so a run after
 # an engine change only renders the engine's frames.

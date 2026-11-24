@@ -21,7 +21,8 @@ for side in ("l", "r"):
 FEET = [("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")]
 
 
-ROWS = (-60, -30, 30, 60)   # pitch rows of pages, degrees (+: seen from above)
+ROWS = (-60, -30, 30, 60)   # pitch rows of pages, degrees (+: seen from above); they are
+                            # partial: the head and the hands only (recipe pages.rows)
 
 
 def pages(names, pitch=0):
@@ -41,6 +42,10 @@ def poses(model):
     })
 
 
-MODEL = poses(Model.from_projections("ren", PARENTS, pages(MAIN), feet=FEET, shadow=.3))
-MODEL_PITCH = poses(Model.from_projections("ren_pitch", PARENTS, {k: v for p in (0,) + ROWS for k, v in pages(MAIN, p).items()}, feet=FEET, shadow=.3))
+def rows(names):
+    return {k: v for p in (0,) + ROWS for k, v in pages(names, p).items()}
+
+
+MODEL = poses(Model.from_projections("ren", PARENTS, rows(MAIN), feet=FEET, shadow=.3))
+MODEL_LEVEL = poses(Model.from_projections("ren_level", PARENTS, pages(MAIN), feet=FEET, shadow=.3))
 MODEL_8 = poses(Model.from_projections("ren_8", PARENTS, {**pages(MAIN), **pages(QUARTER)}, feet=FEET, shadow=.3))

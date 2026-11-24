@@ -385,12 +385,15 @@ def load(filename):
         over = json.loads(root.get("data-over", "[]"))
         if not isinstance(over, list) or any(not isinstance(pair, list) or len(pair) != 2 or any(not isinstance(n, str) for n in pair) for pair in over):
             raise ValueError("data-over requires a JSON array of part-name pairs")
-        return Projection(joints, contours, over=[tuple(pair) for pair in over])
+        covers = root.get("data-mavian-parts")
+        if covers is not None:
+            covers = covers.split()
+        return Projection(joints, contours, over=[tuple(pair) for pair in over], covers=covers)
     except (ValueError, TypeError, OSError, ET.ParseError, OverflowError, ZeroDivisionError) as exc:
         raise ValueError(f"{filename}: {exc}") from exc
 
 
-def write(filename, joints, parts, over):
+def write(filename, joints, parts, over, covers=None):
     points = list(joints.values())+[p for part in parts for _, coordinates in part["commands"] for p in coordinates]
     xmin, xmax = min(p[0] for p in points)-.06, max(p[0] for p in points)+.06
     ymin, ymax = min(p[1] for p in points)-.06, max(p[1] for p in points)+.06
@@ -398,6 +401,8 @@ def write(filename, joints, parts, over):
                               "viewBox":f"{xmin} {-ymax} {xmax-xmin} {ymax-ymin}",
                               "data-mavian-scale":"1", "data-mavian-origin":"0 0", "data-mavian-line-width":"0.014",
                               "data-over":json.dumps(over, separators=(",", ":"))})
+    if covers is not None:
+        root.set("data-mavian-parts", " ".join(covers))
     ET.SubElement(root,"title").text = "Drawn character page"
     for part in parts:
         token = part["fill"]

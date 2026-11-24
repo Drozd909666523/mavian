@@ -343,7 +343,11 @@
         "order": 2,
         "root": "head",
         "pixels": 5000,
-        "anchor_depth": true
+        "anchor_depth": true,
+        "hidden_by": [
+          "neck",
+          "tee"
+        ]
       },
       "ear_l": {
         "bind": [
@@ -359,7 +363,11 @@
           "face"
         ],
         "anchor_depth": true,
-        "support": 4
+        "support": 4,
+        "hidden_by": [
+          "neck",
+          "tee"
+        ]
       },
       "ear_r": {
         "bind": [
@@ -375,7 +383,11 @@
           "face"
         ],
         "anchor_depth": true,
-        "support": 4
+        "support": 4,
+        "hidden_by": [
+          "neck",
+          "tee"
+        ]
       },
       "mouth": {
         "bind": [
@@ -390,7 +402,11 @@
         "support": 4,
         "anchor_depth": true,
         "clip": "head",
-        "lift": 0.002
+        "lift": 0.002,
+        "hidden_by": [
+          "neck",
+          "tee"
+        ]
       },
       "eye_l": {
         "bind": [
@@ -408,7 +424,11 @@
         "min_pixels": 20,
         "support": 4,
         "anchor_depth": true,
-        "clip": "head"
+        "clip": "head",
+        "hidden_by": [
+          "neck",
+          "tee"
+        ]
       },
       "eye_r": {
         "bind": [
@@ -426,7 +446,11 @@
         "min_pixels": 20,
         "support": 4,
         "anchor_depth": true,
-        "clip": "head"
+        "clip": "head",
+        "hidden_by": [
+          "neck",
+          "tee"
+        ]
       },
       "iris_l": {
         "bind": [
@@ -444,7 +468,11 @@
         ],
         "min_pixels": 8,
         "support": 4,
-        "anchor_depth": true
+        "anchor_depth": true,
+        "hidden_by": [
+          "neck",
+          "tee"
+        ]
       },
       "iris_r": {
         "bind": [
@@ -462,7 +490,11 @@
         ],
         "min_pixels": 8,
         "support": 4,
-        "anchor_depth": true
+        "anchor_depth": true,
+        "hidden_by": [
+          "neck",
+          "tee"
+        ]
       },
       "brow_l": {
         "bind": [
@@ -479,7 +511,11 @@
           "face"
         ],
         "anchor_depth": true,
-        "clip": "head"
+        "clip": "head",
+        "hidden_by": [
+          "neck",
+          "tee"
+        ]
       },
       "brow_r": {
         "bind": [
@@ -496,7 +532,11 @@
           "face"
         ],
         "anchor_depth": true,
-        "clip": "head"
+        "clip": "head",
+        "hidden_by": [
+          "neck",
+          "tee"
+        ]
       },
       "hair": {
         "bind": [
@@ -511,7 +551,23 @@
         "anchor_depth": true
       }
     },
-    "support": 12
+    "support": 12,
+    "rows": [
+      "hand_l",
+      "hand_r",
+      "head",
+      "face",
+      "ear_l",
+      "ear_r",
+      "mouth",
+      "eye_l",
+      "eye_r",
+      "iris_l",
+      "iris_r",
+      "brow_l",
+      "brow_r",
+      "hair"
+    ]
   },
   "hands": {
     "curl": 25,

@@ -19,6 +19,9 @@ pub struct PyProjection {
     joints: BTreeMap<String, Point2>,
     parts: Vec<Spec>,
     over: Vec<(String, String)>,
+    /// The parts this page draws views of (None: all). A partial page adds
+    /// views only to these parts; a listed part missing from it is hidden there.
+    covers: Option<BTreeSet<String>>,
 }
 
 impl PyProjection {
@@ -37,8 +40,18 @@ impl PyProjection {
     /// One drawn page. Part paths and joint marks share page coordinates in
     /// metres, y up. Parts are listed in drawing order.
     #[new]
-    #[pyo3(signature=(joints, parts, *, over=None))]
-    fn new(joints: BTreeMap<String, Point2>, parts: Vec<Py<PyContour>>, over: Option<Vec<(String, String)>>, py: Python<'_>) -> PyResult<Self> {
+    /// `covers` makes a partial page: it holds views of the listed parts only
+    /// (a row of pages from above for the head and hands, say); other parts
+    /// take no view from it.
+    #[pyo3(signature=(joints, parts, *, over=None, covers=None))]
+    fn new(
+        joints: BTreeMap<String, Point2>,
+        parts: Vec<Py<PyContour>>,
+        over: Option<Vec<(String, String)>>,
+        covers: Option<Vec<String>>,
+        py: Python<'_>,
+    ) -> PyResult<Self> {
+        let covers: Option<BTreeSet<String>> = covers.map(|c| c.into_iter().collect());
         if joints.is_empty()
             || joints.iter().any(|(n, p)| n.is_empty() || !p.0.is_finite() || !p.1.is_finite() || p.0.abs() > 100. || p.1.abs() > 100.)
         {
@@ -67,7 +80,20 @@ impl PyProjection {
                 return Err(error(format!("page rule {a} over {b}: needs two distinct parts of this page")));
             }
         }
-        Ok(Self { joints, parts, over })
+        if let Some(covers) = &covers {
+            if let Some(part) = parts.iter().find(|p| !covers.contains(p.name.split('@').next().unwrap_or_default())) {
+                return Err(error(format!("{}: a partial page draws only the parts it covers", part.name)));
+            }
+            if covers.is_empty() {
+                return Err(error("a partial page covers at least one part"));
+            }
+        }
+        Ok(Self { joints, parts, over, covers })
+    }
+    /// The parts a partial page covers, or None for a full page.
+    #[getter]
+    fn covers(&self) -> Option<Vec<String>> {
+        self.covers.as_ref().map(|c| c.iter().cloned().collect())
     }
     #[getter]
     fn joints(&self) -> BTreeMap<String, Point2> {
@@ -124,7 +150,7 @@ impl PyProjection {
             data.set_item("follow", part.style.follow.iter().map(|f| (f.joint.clone(), f.radius, f.strength)).collect::<Vec<_>>())?;
             parts.append(data)?;
         }
-        svg_module(py)?.getattr("write")?.call1((path, &self.joints, parts, &self.over))?;
+        svg_module(py)?.getattr("write")?.call1((path, &self.joints, parts, &self.over, self.covers()))?;
         Ok(())
     }
 }
@@ -181,10 +207,47 @@ fn same_style(a: &Spec, b: &Spec) -> bool {
     a.style == b.style && a.view == b.view && PyProjection::bind(a) == PyProjection::bind(b)
 }
 
+/// Draw order of a page's parts. A full page orders by document position. A
+/// partial page orders its parts among themselves, but they sit among the
+/// parts it lacks as on the full page of the nearest yaw: its parts take that
+/// page's positions of the same parts, in its own order (a part that page
+/// lacks goes just above the one before it).
+fn draw_orders(pages: &Pages, at: (f64, f64), page: &PyProjection) -> BTreeMap<String, f64> {
+    let own = || page.parts.iter().enumerate().map(|(i, p)| (p.name.clone(), i as f64)).collect();
+    if page.covers.is_none() {
+        return own();
+    }
+    let turn = |a: f64, b: f64| {
+        let d = (a - b).rem_euclid(360.0);
+        d.min(360.0 - d)
+    };
+    let Some((_, full)) = pages
+        .iter()
+        .filter(|(_, p)| p.covers.is_none())
+        .min_by(|(a, _), (b, _)| turn(a.0, at.0).total_cmp(&turn(b.0, at.0)).then(a.1.abs().total_cmp(&b.1.abs())))
+    else {
+        return own();
+    };
+    let position = |name: &str| full.parts.iter().position(|p| p.name == name);
+    let mut slots: Vec<f64> = page.parts.iter().filter_map(|p| position(&p.name)).map(|i| i as f64).collect();
+    slots.sort_by(f64::total_cmp);
+    let mut slots = slots.into_iter();
+    let mut last = -1.0;
+    let mut result = BTreeMap::new();
+    for part in &page.parts {
+        last = if position(&part.name).is_some() { slots.next().unwrap_or(last + 1.0) } else { last + 0.01 };
+        result.insert(part.name.clone(), last);
+    }
+    result
+}
+
 /// Turn pages into one drawing: every part gets a key per page, absent where
 /// the page lacks it; its draw order and cover rules come from that page.
 fn compile(pages: &Pages, rig: &Rig, overlays: Option<&Bound<'_, PyDrawing>>) -> PyResult<Arc<mavian_rig::Drawing>> {
     let front = &pages.iter().find(|(a, _)| *a == (0.0, 0.0)).unwrap().1;
+    if front.covers.is_some() {
+        return Err(error("the front page (yaw 0, pitch 0) must draw every part, not only some"));
+    }
     let mut order: Vec<String> = front.parts.iter().map(|p| p.name.clone()).collect();
     for (_, page) in pages {
         for p in &page.parts {
@@ -193,7 +256,8 @@ fn compile(pages: &Pages, rig: &Rig, overlays: Option<&Bound<'_, PyDrawing>>) ->
             }
         }
     }
-    let key_from = |page: &PyProjection, part: &Spec, index: usize, name: &str, at: (f64, f64)| -> SpecKey {
+    let orders: Vec<BTreeMap<String, f64>> = pages.iter().map(|(at, page)| draw_orders(pages, *at, page)).collect();
+    let key_from = |page: &PyProjection, part: &Spec, order: f64, name: &str, at: (f64, f64)| -> SpecKey {
         let bind = PyProjection::bind(part);
         let origin = page.joints[&bind[0]];
         let local = |p: Point2| (p.0 - origin.0, p.1 - origin.1);
@@ -202,7 +266,7 @@ fn compile(pages: &Pages, rig: &Rig, overlays: Option<&Bound<'_, PyDrawing>>) ->
             pitch: at.1,
             path: Some(PyProjection::outline(part).map(local)),
             bones: Some(bind.iter().map(|j| local(page.joints[j])).collect()),
-            order: Some(index as f64),
+            order: Some(order),
             over: page.over.iter().filter(|(a, _)| a == name).map(|(_, b)| b.clone()).collect(),
         }
     };
@@ -211,22 +275,25 @@ fn compile(pages: &Pages, rig: &Rig, overlays: Option<&Bound<'_, PyDrawing>>) ->
         let first = pages.iter().find_map(|(_, p)| p.parts.iter().find(|s| &s.name == name)).unwrap();
         let mut keys = Vec::new();
         let mut variants: BTreeMap<String, Vec<SpecKey>> = BTreeMap::new();
-        for ((yaw, pitch), page) in pages {
-            for (index, part) in page.parts.iter().enumerate() {
+        for (((yaw, pitch), page), orders) in pages.iter().zip(&orders) {
+            for part in &page.parts {
                 let Some(state) = part.name.strip_prefix(name.as_str()).and_then(|r| r.strip_prefix('@')) else { continue };
                 if PyProjection::bind(part) != PyProjection::bind(first) {
                     return Err(error(format!("{}: a replacement drawing binds the same joints as {name}", part.name)));
                 }
-                variants.entry(state.to_string()).or_default().push(key_from(page, part, index, name, (*yaw, *pitch)));
+                variants.entry(state.to_string()).or_default().push(key_from(page, part, orders[&part.name], name, (*yaw, *pitch)));
             }
-            let Some((index, part)) = page.parts.iter().enumerate().find(|(_, s)| &s.name == name) else {
+            if page.covers.as_ref().is_some_and(|c| !c.contains(name)) {
+                continue;
+            }
+            let Some(part) = page.parts.iter().find(|s| &s.name == name) else {
                 keys.push(SpecKey { yaw: *yaw, pitch: *pitch, path: None, bones: None, order: None, over: Vec::new() });
                 continue;
             };
             if !same_style(first, part) {
                 return Err(error(format!("{name}: binding, layer, fill, line and masks must agree on every page (page yaw {yaw} pitch {pitch})")));
             }
-            keys.push(key_from(page, part, index, name, (*yaw, *pitch)));
+            keys.push(key_from(page, part, orders[name], name, (*yaw, *pitch)));
         }
         let SpecKind::Contour { bind, .. } = &first.kind else { unreachable!() };
         specs.push(Spec {

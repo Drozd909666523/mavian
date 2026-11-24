@@ -18,6 +18,9 @@ of the head). "solid" draws a part from another part's solids: the whole head un
 and, over the hair, the face where the skin shows. "close" (metres) fills
 notches in a part's outline, such as the hair's cut around an ear drawn as
 its own part: a notch has no counterpart between views and only slides.
+"hidden_by" lists parts of other groups that also hide a "visible" part (the
+neck under the jaw: seen from behind and below, the lips are nearest among the
+head's parts only through the opening of the neck).
 "clean" (metres) opens and closes a part's mask by that radius and smooths
 its outline: fitted clothes have small folds and slivers a drawing would not.
 Pure Python with numpy and Pillow.
@@ -239,15 +242,19 @@ def shapes_in(recipe, solids, view):
             if part.get("mode", "full") == "full":
                 mask = raster.coverage(solids[name], view)
             else:
-                if owner is None or part.get("ignore"):
+                own = bool(part.get("ignore") or part.get("hidden_by"))
+                if owner is None or own:
+                    # parts of other groups that hide it go last: ties on a
+                    # shared surface stay with the group
                     others = [n for n in names if n not in part.get("ignore", [])]
+                    others += [n for n in part.get("hidden_by", []) if n in solids and n not in others]
                     owner_names = others
                     owner = raster.nearest([solids[n] for n in others], view, [spec["parts"][n].get("lift", 0.0) for n in others])
                 mask = owner == owner_names.index(name)
                 min_px = part.get("min_pixels", 12)
                 if mask.sum() < min_px:
                     continue
-                if part.get("ignore"):
+                if own:
                     owner = None
             if part.get("close"):
                 mask = closing(mask, int(round(part["close"] * raster.px)))
@@ -391,6 +398,11 @@ def view_page(recipe, solids, joints, yaw, pitch, title):
                               "data-mavian-line-width": f"{spec['line_width']}", "data-over": "[]"})
     ET.SubElement(root, "title").text = f"{recipe['title']}, {title} view"
     drawn = draw_order(recipe, solids, shapes, view)
+    if pitch and spec.get("rows"):
+        # rows from above and below hold the parts that only turn on one joint
+        # (head, hands): a limb stretched onto its bones reads the level page
+        root.set("data-mavian-parts", " ".join(spec["rows"]))
+        drawn = [name for name in drawn if name in spec["rows"]]
     marks = []
     for name in drawn:
         part, points = spec["parts"][name], shapes[name]
@@ -454,6 +466,7 @@ def main():
         yaws = {**MAIN, **(QUARTERS if "--quarter" in sys.argv else {})}
         views.update({(yaw, p): f"{recipe['name']}_{name}_pitch{p:+d}" for p in rows for yaw, name in yaws.items()})
     if "--grid" in sys.argv:
+        recipe["pages"].pop("rows", None)   # true views draw every part
         target = ROOT / "out" / "characters" / recipe["name"] / "views"
         target.mkdir(parents=True, exist_ok=True)
         views = {(yaw, pitch): f"yaw{yaw:+04d}_pitch{pitch:+03d}" for pitch in (-30, 0, 30) for yaw in range(-180, 180, 15)}
