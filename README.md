@@ -207,8 +207,9 @@ model = MANNEQUIN.with_drawing(Drawing([head, eye]))
   parts. Between layers the actual depth decides, per pixel, so crossing limbs
   sort themselves.
 - `Drawing(parts, over=[("head", "neck")])` adds explicit rules across layers.
-  `clip="head"` shows a part only inside another part's fill; `root="body"` joins
-  same-colour parts without a seam.
+  `clip="head"` shows a part only inside another part's fill. `root="body"` joins
+  same-colour parts without a seam. If a limb layer's base is rooted on its
+  parent joint, the layer starts at that joint's depth.
 - `order={view: n}` changes draw order per view (a mug's handle in front of
   or behind its body). `depth=-0.03` sets a part back by 3 cm where layers
   meet: a neck behind the head, a leg behind the hem, a boot behind the
@@ -263,7 +264,7 @@ Draw pages in any editor that writes plain SVG (Inkscape works).
 | `<circle data-mark="toe" data-of="shoe_l">` | Correspondence mark on a part's outline |
 | `id="hand_r@hold"` | Replacement drawing `hold` of part `hand_r` in this view |
 | `data-grip="true"`, `data-depth="-0.03"` | Shown only while holding; set back where layers meet |
-| `data-clip`, `data-root` | Clip to another part, seamless same-fill join |
+| `data-clip`, `data-root` | Clip to another part, or join it without a seam. A limb layer rooted on its parent joint starts at the parent's depth. |
 | `data-anchor-depth="true"` | A single-joint part sorts in its layer by its 3D anchor's depth (an ear turning behind the head) |
 | `data-follow="arm_l:0.17:0.75"` | Near a joint of another chain (joint:radius m:strength) the part turns partly with it: a shirt's shoulder with the raised arm; a negative strength holds back (a sleeve's top stays with the shirt) |
 | `data-view` | View joint |

@@ -543,6 +543,8 @@ pub(super) fn draw(
     // end still sorts by its own depth. Tucked: on the nearest drawn page the
     // layer is drawn under every part of the layer that binds the parent joint
     // (an arm hanging beside the shirt is drawn over it, and keeps its depth).
+    // A limb explicitly joined to a part on its parent joint also starts there.
+    // This keeps the join in place when the two layers read different pages.
     // Limbs only: a wide chain (a neck) would take a parent joint deep inside
     // the body (the chest, far back) and come out over the shirt seen from
     // behind.
@@ -566,6 +568,11 @@ pub(super) fn draw(
         }
         covered
     };
+    let rooted = |k: usize, parent: usize| {
+        drawing.parts()[k].style.root.as_deref().and_then(|name| drawing.part(name)).is_some_and(|r| {
+            layers[r] != layers[k] && drawing.parts()[r].first_joint() == parent
+        })
+    };
     let layer_anchors: BTreeMap<&str, Option<Vec<mavian_scene::Projected>>> = base
         .iter()
         .map(|(layer, k)| {
@@ -575,7 +582,7 @@ pub(super) fn draw(
                 && joints.len() > 1
                 && shapes[*k].as_ref().is_some_and(|s| s.limb)
                 && let Some(parent) = sheet.rig.joints()[joints[0]].parent.as_deref().and_then(|p| sheet.rig.joint(p).ok())
-                && tucked(*k, parent)
+                && (rooted(*k, parent) || tucked(*k, parent))
                 && let Some(pp) = f.cam.project(fig.joints[parent])
             {
                 a[0].depth = pp.depth;
