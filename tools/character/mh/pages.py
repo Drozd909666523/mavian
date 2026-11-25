@@ -26,6 +26,9 @@ head's parts only through the opening of the neck).
 thin strips beside it, up to 2 x ABSORB wide, it covers: hidden by a third
 part on the page (the shirt at the armpit), they show once that one moves;
 they also follow other joints as this part does.
+"smooth" (metres) is the outline's smoothing (a Gaussian along it), half of
+"clean" by default: a neck an artist draws as a smooth tube, not the
+skin's small folds and steps.
 "clean" (metres) opens and closes a part's mask by that radius and smooths
 its outline: fitted clothes have small folds and slivers a drawing would not.
 Pure Python with numpy and Pillow.
@@ -265,7 +268,7 @@ def shapes_in(recipe, solids, view):
                 if part.get("clean"):
                     r = int(round(part["clean"] * raster.px))
                     mask = closing(opening(mask, r), r)
-                outline = contour(mask, raster, eps, part.get("clean", 0.0) * 0.5)
+                outline = contour(mask, raster, eps, part.get("smooth", part.get("clean", 0.0) * 0.5))
                 if outline:
                     shapes[name] = outline
                 continue
@@ -301,7 +304,7 @@ def shapes_in(recipe, solids, view):
                     rest = masks[other] & ~mask
                     mask = mask | (rest & ~opening(rest, int(round(ABSORB * raster.px))))
             masks[name] = mask
-            outline = contour(mask, raster, eps, part.get("clean", 0.0) * 0.5)
+            outline = contour(mask, raster, eps, part.get("smooth", part.get("clean", 0.0) * 0.5))
             if outline:
                 shapes[name] = outline
     return shapes
