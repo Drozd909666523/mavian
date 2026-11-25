@@ -260,11 +260,7 @@ def shapes_in(recipe, solids, view):
                     # views. Straight down only: the part's solids reach on
                     # into the shoulders, and a flare there puts corners on
                     # the neck's sides between views
-                    full = sub.coverage(solids[name], view)
-                    grown = mask.copy()
-                    for k in range(1, int(round(part["tuck"] * raster.px)) + 1):
-                        grown[k:] |= mask[:-k]
-                    mask = mask | (grown & full)
+                    mask = extend_down(mask, int(round(part["tuck"] * raster.px)))
                 if part.get("clean"):
                     r = int(round(part["clean"] * raster.px))
                     mask = closing(opening(mask, r), r)
@@ -313,6 +309,36 @@ def shapes_in(recipe, solids, view):
 def opening(mask, radius):
     """Morphological opening: removes spikes and slivers thinner than 2 * radius."""
     return ~closing(~np.pad(mask, 1), radius)[1:-1, 1:-1] if radius >= 1 else mask
+
+
+def extend_down(mask, length):
+    """A part going on down under what covers it, by 'length' pixels: its two
+    sides continue straight in the direction they had just above the cut. A
+    straight drop put a kink where a slanted side met it, and the kink sat at
+    the collar's height, which differs between views: blended, it crept up
+    the neck as the figure turned."""
+    rows = np.nonzero(mask.any(axis=1))[0]
+    if len(rows) < 12 or length < 1:
+        return mask
+    top, bottom = int(rows[0]), int(rows[-1])
+    height = bottom - top
+    left = np.array([np.argmax(r) for r in mask[top:bottom + 1]]) .astype(float)
+    right = np.array([len(r) - 1 - np.argmax(r[::-1]) for r in mask[top:bottom + 1]]).astype(float)
+    filled = mask[top:bottom + 1].any(axis=1)
+    js = np.arange(top, bottom + 1)
+    # the sides over a stretch above the bottom (the collar cuts the last rows)
+    near = filled & (js >= bottom - 0.4 * height) & (js <= bottom - 0.1 * height)
+    if near.sum() < 4:
+        return mask
+    fl = np.polyfit(js[near], left[near], 1)
+    fr = np.polyfit(js[near], right[near], 1)
+    out = mask.copy()
+    start = int(bottom - 0.1 * height)
+    for j in range(start, min(bottom + length + 1, mask.shape[0])):
+        a, b = int(round(np.polyval(fl, j))), int(round(np.polyval(fr, j)))
+        if b > a:
+            out[j, max(a, 0):min(b, mask.shape[1] - 1) + 1] = True
+    return out
 
 
 def dilate(mask, radius):

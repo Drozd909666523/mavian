@@ -243,7 +243,8 @@
         ],
         "clean": 0.005,
         "tuck": 0.02,
-        "smooth": 0.012
+        "smooth": 0.012,
+        "support": 4
       },
       "arm_l": {
         "bind": [
@@ -357,7 +358,8 @@
           "neck",
           "tee"
         ],
-        "clean": 0.005
+        "clean": 0.005,
+        "smooth": 0.008
       },
       "ear_l": {
         "bind": [
