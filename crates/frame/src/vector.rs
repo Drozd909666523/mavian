@@ -422,7 +422,7 @@ fn screen_up(fig: &mavian_rig::Figure, cam: &mavian_scene::Camera, j: usize, rea
     let l = length(up);
     if l < 1e-9 { (0.0, -1.0) } else { (up.0 / l, up.1 / l) }
 }
-/// Depth at a screen point, linear along the chain from its first to its last joint.
+/// Depth at a screen point, interpolated between the joints of the layer.
 fn plane_depth(anchors: &[mavian_scene::Projected], p: Point2, limb: bool) -> f64 {
     // a limb's layer: along its nearest bone, so a bent arm's forearm is as
     // deep as the forearm, not as a straight line from shoulder to hand (which
@@ -447,7 +447,11 @@ fn plane_depth(anchors: &[mavian_scene::Projected], p: Point2, limb: bool) -> f6
     if len2 < 1e-9 {
         return a.depth;
     }
-    a.depth + (z.depth - a.depth) * dot(sub(p, (a.x, a.y)), d) / len2
+    // A contour may extend past the chain, for example a shirt hem below
+    // the pelvis. Extrapolating depth there sends the hem behind an attached
+    // leg as the camera looks down through the torso.
+    let t = (dot(sub(p, (a.x, a.y)), d) / len2).clamp(0.0, 1.0);
+    a.depth + (z.depth - a.depth) * t
 }
 
 /// Bend a rest outline with a projected joint chain: each point follows the
@@ -610,8 +614,8 @@ pub(super) fn draw(
             ..PartStyle::default()
         };
         let Some(layer_anchors) = layer_anchors[layers[k]].as_deref() else { continue };
-        // linear across the layer, so a part's large fill triangles interpolate
-        // it exactly and parts of one layer meet at equal depth on every pixel
+        // Parts of one layer share the same depth at each point, before any
+        // depth offset or draw-order step.
         let limb_layer = shapes[base[layers[k]]].as_ref().is_some_and(|s| s.limb);
         let layer_depth = |p: Point2| plane_depth(layer_anchors, p, limb_layer);
         let base = st.line * part.style.line * scale * m::pow(sref, st.zoom) * m::pow(SCALE0, 1.0 - st.zoom);
@@ -939,3 +943,20 @@ pub(super) fn actor(
 
 #[path = "vector_masks.rs"]
 mod masks;
+
+#[cfg(test)]
+mod tests {
+    use super::plane_depth;
+    use mavian_scene::Projected;
+
+    #[test]
+    fn chain_depth_stays_at_its_end_joints_beyond_their_projection() {
+        let joints = [
+            Projected { x: 20.0, y: 90.0, depth: 5.0, scale: 100.0 },
+            Projected { x: 20.0, y: 40.0, depth: 4.0, scale: 125.0 },
+        ];
+        assert_eq!(plane_depth(&joints, (25.0, 65.0), false), 4.5);
+        assert_eq!(plane_depth(&joints, (25.0, 110.0), false), 5.0);
+        assert_eq!(plane_depth(&joints, (25.0, 20.0), false), 4.0);
+    }
+}
