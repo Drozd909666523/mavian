@@ -22,6 +22,10 @@ its own part: a notch has no counterpart between views and only slides.
 "hidden_by" lists parts of other groups that also hide a "visible" part (the
 neck under the jaw: seen from behind and below, the lips are nearest among the
 head's parts only through the opening of the neck).
+"hidden_by_below" adds occluders only on views from below. For a shirt
+hem, the part can carry overlap with the trousers on a level page and show
+only the exposed fabric when seen under their waist.
+"row_quarter_parts" adds selected parts to three-quarter pages off eye level.
 "absorb" lists parts drawn under this one (the arm under its sleeve) whose
 thin strips beside it, up to 2 x ABSORB wide, it covers: hidden by a third
 part on the page (the shirt at the armpit), they show once that one moves;
@@ -206,7 +210,7 @@ def contour(mask, raster, eps, smooth=0.0):
 
 
 ABSORB = 0.006   # metres, see "absorb"
-PAGE_SETS = ("rows", "quarter_parts")   # which pages hold which parts: not the truth
+PAGE_SETS = ("rows", "quarter_parts", "row_quarter_parts")   # which pages hold which parts: not the truth
 
 
 def truth_key(recipe):
@@ -271,12 +275,15 @@ def shapes_in(recipe, solids, view):
             if part.get("mode", "full") == "full":
                 mask = raster.coverage(solids[name], view)
             else:
-                own = bool(part.get("ignore") or part.get("hidden_by"))
+                hidden_by = part.get("hidden_by", [])
+                if view[2][1] < 0.0:
+                    hidden_by = hidden_by + part.get("hidden_by_below", [])
+                own = bool(part.get("ignore") or hidden_by)
                 if owner is None or own:
                     # parts of other groups that hide it go last: ties on a
                     # shared surface stay with the group
                     others = [n for n in names if n not in part.get("ignore", [])]
-                    others += [n for n in part.get("hidden_by", []) if n in solids and n not in others]
+                    others += [n for n in hidden_by if n in solids and n not in others]
                     owner_names = others
                     owner = raster.nearest([solids[n] for n in others], view, [spec["parts"][n].get("lift", 0.0) for n in others])
                 mask = owner == owner_names.index(name)
@@ -549,9 +556,8 @@ def main():
     if "--quarter" in sys.argv:
         views.update({f"{recipe['name']}_{name}": (yaw, 0, None) for yaw, name in QUARTERS.items()})
     rows = [int(p) for p in sys.argv[sys.argv.index("--rows") + 1].split(",")] if "--rows" in sys.argv else []
-    # rows of pages seen from above and below (pitch degrees, + = camera above)
-    # hold the parts that only turn on one joint (head, hands): a limb
-    # stretched onto its bones reads the level page
+    # Partial rows hold the parts whose silhouette needs a drawn pitch view.
+    # Pitch in degrees, positive when seen from above.
     views.update({f"{recipe['name']}_{name}_pitch{p:+d}": (yaw, p, recipe["pages"].get("rows")) for p in rows for yaw, name in MAIN.items()})
     if "--quarter-parts" in sys.argv:
         # Three-quarter views of the selected parts, level and in the rows.
@@ -559,7 +565,10 @@ def main():
             suffix = f"_pitch{p:+d}" if p else ""
             # off eye level only the parts that have rows there, so no part
             # gets a row of three-quarter views without the main ones
-            held = [n for n in recipe["pages"]["quarter_parts"] if p == 0 or n in recipe["pages"].get("rows", [])]
+            held = recipe["pages"].get("quarter_parts", [])
+            if p != 0:
+                pitched = held + recipe["pages"].get("row_quarter_parts", [])
+                held = [n for n in pitched if n in recipe["pages"].get("rows", [])]
             views.update({f"{recipe['name']}_{name}_parts{suffix}": (yaw, p, held) for yaw, name in QUARTERS.items()})
     if "--grid" in sys.argv:
         target = ROOT / "out" / "characters" / recipe["name"] / "views"

@@ -41,9 +41,8 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     assert!(joints[model.rig.joint("toe_l").unwrap()].y.abs() < 2e-3, "toes on the ground");
     let drawing = model.drawing.as_ref().unwrap();
     assert!(drawing.parts().len() >= 20);
-    // the head and the hands also read the partial rows from above and below,
-    // the hands, hair and visible face also have three-quarter views, the
-    // neck at eye level only (it has no rows)
+    // Each part reads the partial views selected in the character recipe.
+    // The hips and shirt have three-quarter views on the tilted rows only.
     let rows = [
         "head", "face", "ear_l", "ear_r", "mouth", "eye_l", "eye_r", "iris_l", "iris_r", "brow_l", "brow_r", "hair",
     ];
@@ -51,6 +50,8 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
         let DrawKind::Contour { keys, .. } = &p.kind else { panic!("{} is not a drawn contour", p.name) };
         let expected = if p.name.starts_with("hand_") || matches!(p.name.as_str(), "hair" | "face") {
             40
+        } else if matches!(p.name.as_str(), "hips" | "tee") {
+            36
         } else if rows.contains(&p.name.as_str()) {
             20
         } else if p.name == "neck" {
@@ -269,6 +270,32 @@ fn head_parts_keep_their_visible_regions_through_both_profiles() {
             previous = Some(rgba);
         }
     }
+}
+
+#[test]
+fn jeans_follow_pelvis_depth_seen_from_above_in_a_crouch() {
+    let mut shot = shots().into_iter().find(|(name, _)| name.ends_with("turn-crouch")).unwrap().1;
+    shot.size = (500, 580);
+    shot.actors[0].facing = 135.0.into();
+    shot.camera = mavian_scene::CameraRig::Watch(mavian_scene::Watch::new((0.0, 22.35, 12.5), (0.0, 0.7, 0.0)).fov(2.13));
+    let f = shot.frame(&shot.timeline(), 0);
+    let mesh = mavian_frame::build(&shot, &f);
+    let model = &shot.actors[0].model;
+    let drawing = model.drawing.as_ref().unwrap();
+    let leg = drawing.part("leg_r").unwrap();
+    let pelvis = model.rig.joint("pelvis").unwrap();
+    let depth = f.cam.project(f.figures[0].joints[pelvis]).unwrap().depth;
+    let inset = -drawing.parts()[leg].style.depth;
+    let mut nearest = f64::INFINITY;
+    for v in mesh.vertices.iter().chain(&mesh.top).filter(|v| v.id == leg as u32 + 1) {
+        let point = v3(v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64);
+        nearest = nearest.min(f.cam.project(point).unwrap().depth);
+    }
+    assert!(nearest.is_finite(), "the leg must be drawn");
+    // The raised, bent thigh recedes from this camera. Its top starts at the
+    // pelvis so it cannot surface through the shirt as their selected pages
+    // change. Allow 0.1 mm for the fill vertices' f32 world coordinates.
+    assert!(nearest >= depth + inset - 0.0001, "leg is ahead of its joined depth at {nearest} m");
 }
 
 #[test]

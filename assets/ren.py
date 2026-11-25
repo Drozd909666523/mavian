@@ -21,7 +21,7 @@ for side in ("l", "r"):
 FEET = [("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")]
 
 
-# Partial pitch rows for the head and hands, in degrees (positive from above).
+# Partial pitch rows for the head, hands, hips and shirt, in degrees.
 ROWS = (-60, -30, 30, 60)
 
 
@@ -43,7 +43,7 @@ def poses(model):
 
 
 def parts(names):
-    """Three-quarter views of the hands, hair and visible face at every pitch."""
+    """Selected three-quarter views, with the hips and shirt on tilted rows."""
     return {(angle, p): Projection.from_svg(ASSET_DIR / f"ren_{name}_parts{f'_pitch{p:+d}' if p else ''}.svg")
             for p in (0,) + ROWS for angle, name in names.items()}
 

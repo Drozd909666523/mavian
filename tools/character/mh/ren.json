@@ -227,7 +227,11 @@
         "group": "torso",
         "mode": "visible",
         "order": 1,
-        "clean": 0.005
+        "clean": 0.005,
+        "hidden_by_below": [
+          "leg_l",
+          "leg_r"
+        ]
       },
       "neck": {
         "bind": [
@@ -577,7 +581,9 @@
       "iris_r",
       "brow_l",
       "brow_r",
-      "hair"
+      "hair",
+      "hips",
+      "tee"
     ],
     "quarter_parts": [
       "hand_l",
@@ -585,6 +591,10 @@
       "hair",
       "face",
       "neck"
+    ],
+    "row_quarter_parts": [
+      "hips",
+      "tee"
     ]
   },
   "hands": {
