@@ -384,8 +384,7 @@ fn join_contours(
                     }
                     // a seam only where the joined part is what shows across the
                     // line: a sleeve's hem over an arm hanging in front of the
-                    // shirt keeps its line, and where either side is empty paper the
-                    // line is the figure's outline (the crotch between the legs)
+                    // shirt keeps its line
                     let (prev, next) = (screen[(i + n - 1) % n].unwrap_or(p), screen[(i + 1) % n].unwrap_or(p));
                     let d = sub(next, prev);
                     let l = length(d);
@@ -396,7 +395,7 @@ fn join_contours(
                     [(p.0 + off.0, p.1 + off.1), (p.0 - off.0, p.1 - off.1)]
                         .iter()
                         .map(|q| seen(*q))
-                        .all(|s| s.is_some_and(|s| s == c.id || s == other))
+                        .all(|s| s.is_none_or(|s| s == c.id || s == other))
                 })
             })
             .collect::<Vec<_>>();

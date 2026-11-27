@@ -583,7 +583,9 @@
       "brow_r",
       "hair",
       "hips",
-      "tee"
+      "tee",
+      "shoe_l",
+      "shoe_r"
     ],
     "quarter_parts": [
       "hand_l",
@@ -600,7 +602,9 @@
     ],
     "row_quarter_parts": [
       "hips",
-      "tee"
+      "tee",
+      "shoe_l",
+      "shoe_r"
     ]
   },
   "hands": {
