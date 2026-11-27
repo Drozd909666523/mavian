@@ -42,20 +42,19 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     let drawing = model.drawing.as_ref().unwrap();
     assert!(drawing.parts().len() >= 20);
     // Each part reads the partial views selected in the character recipe.
-    // The hips and shirt have three-quarter views on the tilted rows only.
+    // The hips and shirt have three-quarter views level and on the rows, the
+    // legs level only.
     let rows = [
         "head", "face", "ear_l", "ear_r", "mouth", "eye_l", "eye_r", "iris_l", "iris_r", "brow_l", "brow_r", "hair",
     ];
     for p in drawing.parts() {
         let DrawKind::Contour { keys, .. } = &p.kind else { panic!("{} is not a drawn contour", p.name) };
         // five pitch rows (-60, -30, -15, 30, 60) of four main and four quarter pages
-        let expected = if p.name.starts_with("hand_") || matches!(p.name.as_str(), "hair" | "face") {
+        let expected = if p.name.starts_with("hand_") || matches!(p.name.as_str(), "hair" | "face" | "hips" | "tee") {
             8 + 5 * 8
-        } else if matches!(p.name.as_str(), "hips" | "tee") {
-            4 + 5 * 8
         } else if rows.contains(&p.name.as_str()) {
             4 + 5 * 4
-        } else if p.name == "neck" {
+        } else if matches!(p.name.as_str(), "neck" | "leg_l" | "leg_r") {
             8
         } else {
             4

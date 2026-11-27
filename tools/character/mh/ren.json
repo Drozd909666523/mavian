@@ -590,7 +590,11 @@
       "hand_r",
       "hair",
       "face",
-      "neck"
+      "neck",
+      "hips",
+      "tee",
+      "leg_l",
+      "leg_r"
     ],
     "row_quarter_parts": [
       "hips",

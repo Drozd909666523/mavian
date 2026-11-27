@@ -359,7 +359,8 @@ fn join_contours(
         let hidden: Vec<_> = (0..n)
             .map(|i| {
                 let Some(p) = screen[i] else { return false };
-                let across = |keep: &[u32]| {
+                // both sides of the line: one of 'keep', or (open) nothing
+                let across = |keep: &[u32], open: bool| {
                     let (prev, next) = (screen[(i + n - 1) % n].unwrap_or(p), screen[(i + 1) % n].unwrap_or(p));
                     let d = sub(next, prev);
                     let l = length(d);
@@ -367,9 +368,9 @@ fn join_contours(
                         return true;
                     }
                     let off = (-d.1 / l * 1.5, d.0 / l * 1.5);
-                    [(p.0 + off.0, p.1 + off.1), (p.0 - off.0, p.1 - off.1)].iter().map(|q| seen(*q)).all(|s| s.is_none_or(|s| keep.contains(&s)))
+                    [(p.0 + off.0, p.1 + off.1), (p.0 - off.0, p.1 - off.1)].iter().map(|q| seen(*q)).all(|s| s.map_or(open, |s| keep.contains(&s)))
                 };
-                let sibling = siblings.iter().any(|(a, z, root)| *a == c.id && inside(p, *z) && near_root(*a, p) && across(&[*a, *z, *root]));
+                let sibling = siblings.iter().any(|(a, z, root)| *a == c.id && inside(p, *z) && near_root(*a, p) && across(&[*a, *z, *root], false));
                 sibling || joins.iter().any(|(a, z, center, r)| {
                     let other = if c.id == *a {
                         *z
@@ -383,7 +384,8 @@ fn join_contours(
                     }
                     // a seam only where the joined part is what shows across the
                     // line: a sleeve's hem over an arm hanging in front of the
-                    // shirt keeps its line
+                    // shirt keeps its line, and where either side is empty paper the
+                    // line is the figure's outline (the crotch between the legs)
                     let (prev, next) = (screen[(i + n - 1) % n].unwrap_or(p), screen[(i + 1) % n].unwrap_or(p));
                     let d = sub(next, prev);
                     let l = length(d);
@@ -394,7 +396,7 @@ fn join_contours(
                     [(p.0 + off.0, p.1 + off.1), (p.0 - off.0, p.1 - off.1)]
                         .iter()
                         .map(|q| seen(*q))
-                        .all(|s| s.is_none_or(|s| s == c.id || s == other))
+                        .all(|s| s.is_some_and(|s| s == c.id || s == other))
                 })
             })
             .collect::<Vec<_>>();
@@ -418,7 +420,19 @@ fn join_contours(
             let bounded = c.closed || (run[0] > 0 && run[run.len() - 1] < n - 1 && run[0] <= run[run.len() - 1]);
             let long = run.windows(2).map(|w| screen[w[0]].zip(screen[w[1]]).map_or(0.0, |(a, z)| length(sub(z, a)))).sum::<f64>();
             let px = b.cam.project(c.points[run[0]]).map_or(0.0, |q| q.scale * scale * SCRAP);
-            if bounded && long < px {
+            // a scrap on the figure's outline (paper on one side) stays: the
+            // hips between the legs' tops
+            let outline = run.iter().any(|&i| {
+                let Some(p) = screen[i] else { return false };
+                let (prev, next) = (screen[(i + n - 1) % n].unwrap_or(p), screen[(i + 1) % n].unwrap_or(p));
+                let d = sub(next, prev);
+                let l = length(d);
+                l > 1e-9 && {
+                    let off = (-d.1 / l * 1.5, d.0 / l * 1.5);
+                    seen((p.0 + off.0, p.1 + off.1)).is_none() || seen((p.0 - off.0, p.1 - off.1)).is_none()
+                }
+            });
+            if bounded && !outline && long < px {
                 for i in run {
                     hidden[i] = true;
                 }
