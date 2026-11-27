@@ -43,7 +43,7 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     assert!(drawing.parts().len() >= 20);
     // Each part reads the partial views selected in the character recipe.
     // The hips and shirt have three-quarter views level and on the rows, the
-    // legs level only.
+    // legs and shoes level only.
     let rows = [
         "head", "face", "ear_l", "ear_r", "mouth", "eye_l", "eye_r", "iris_l", "iris_r", "brow_l", "brow_r", "hair",
     ];
@@ -54,7 +54,7 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
             8 + 5 * 8
         } else if rows.contains(&p.name.as_str()) {
             4 + 5 * 4
-        } else if matches!(p.name.as_str(), "neck" | "leg_l" | "leg_r") {
+        } else if matches!(p.name.as_str(), "neck" | "leg_l" | "leg_r" | "shoe_l" | "shoe_r") {
             8
         } else {
             4

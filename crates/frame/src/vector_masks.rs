@@ -151,7 +151,76 @@ pub(super) fn apply(
     b.out.extend(convert(vertices));
     let vertices = top.split_off(first_top);
     top.extend(convert(vertices));
-    let curves = b.curves.split_off(first_curve);
+    // A part clipped to another (the lips to the face) lies inside it, so on
+    // the figure's outline it never covers the line of that part or of the
+    // parts seamlessly joined to it: where that line runs under it (the lips
+    // reaching the profile), the line comes just in front of it.
+    let names: BTreeMap<u32, &str> = drawing.parts().iter().enumerate().map(|(i, p)| (ids[i][0], p.name.as_str())).collect();
+    let over: Vec<(&str, &Vec<[P; 3]>)> = drawing
+        .parts()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, part)| Some((part.style.clip.as_deref()?, shapes.get(&ids[i][0])?)))
+        .collect();
+    let mut curves = b.curves.split_off(first_curve);
+    for c in curves.iter_mut() {
+        let own = names.get(&c.id).copied().unwrap_or("");
+        let root = specs[&c.id].root.as_deref();
+        for (target, tris) in &over {
+            if own != *target && root != Some(*target) {
+                continue;
+            }
+            // the target and the parts joined to it, for "outside the figure"
+            let body: Vec<&[[P; 3]]> = drawing
+                .parts()
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.name == *target || p.style.root.as_deref() == Some(*target))
+                .filter_map(|(i, _)| raw.get(&ids[i][0]).map(Vec::as_slice))
+                .collect();
+            let screen: Vec<Option<(f64, f64, f64)>> = c.points.iter().map(|p| cam.project(*p).map(|q| (q.x, q.y, q.depth))).collect();
+            let n = screen.len();
+            for i in 0..n {
+                let Some((x, y, depth)) = screen[i] else { continue };
+                let (px, py, _) = screen[(i + n - 1) % n].unwrap_or((x, y, depth));
+                let (nx, ny, _) = screen[(i + 1) % n].unwrap_or((x, y, depth));
+                let (dx, dy) = (nx - px, ny - py);
+                let l = (dx * dx + dy * dy).sqrt();
+                if l < 1e-9 {
+                    continue;
+                }
+                let off = (-dy / l * 1.5, dx / l * 1.5);
+                let outside = [(x + off.0, y + off.1), (x - off.0, y - off.1)].iter().any(|q| !body.iter().any(|t| inside(*q, t)));
+                if !outside {
+                    continue;
+                }
+                // the nearest depth of the clipped part near this point (a
+                // stroke's width around it)
+                let mut nearest: Option<f64> = None;
+                for q in [(x, y), (x + off.0 * 2.0, y + off.1 * 2.0), (x - off.0 * 2.0, y - off.1 * 2.0)] {
+                    for t in tris.iter() {
+                        let det = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+                        if det.abs() < 1e-12 {
+                            continue;
+                        }
+                        let u = ((q.0 - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (q.1 - t[0][1])) / det;
+                        let v = ((t[1][0] - t[0][0]) * (q.1 - t[0][1]) - (q.0 - t[0][0]) * (t[1][1] - t[0][1])) / det;
+                        if u < -1e-6 || v < -1e-6 || u + v > 1.0 + 1e-6 {
+                            continue;
+                        }
+                        // third coordinate is 1 / depth, linear on screen
+                        let d = 1.0 / (t[0][2] + (t[1][2] - t[0][2]) * u + (t[2][2] - t[0][2]) * v);
+                        nearest = Some(nearest.map_or(d, |m: f64| m.min(d)));
+                    }
+                }
+                if let Some(d) = nearest
+                    && d < depth + 1e-3
+                {
+                    c.points[i] = cam.unproject(x, y, d - (depth - d).abs().max(1e-3));
+                }
+            }
+        }
+    }
     for c in curves {
         let style = specs[&c.id];
         if style.clip.is_none() {

@@ -417,7 +417,7 @@
         "min_pixels": 20,
         "support": 4,
         "anchor_depth": true,
-        "clip": "head",
+        "clip": "face",
         "lift": 0.002,
         "hidden_by": [
           "neck",
@@ -594,7 +594,9 @@
       "hips",
       "tee",
       "leg_l",
-      "leg_r"
+      "leg_r",
+      "shoe_l",
+      "shoe_r"
     ],
     "row_quarter_parts": [
       "hips",

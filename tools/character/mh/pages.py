@@ -26,6 +26,8 @@ head's parts only through the opening of the neck).
 hem, the part can carry overlap with the trousers on a level page and show
 only the exposed fabric when seen under their waist.
 "row_quarter_parts" adds selected parts to three-quarter pages off eye level.
+"rise" (metres) carries a part straight up inside the part "rise_under" that
+covers it: a shoe under the trouser leg, so the hem never shows paper above it.
 "absorb" lists parts drawn under this one (the arm under its sleeve) whose
 thin strips beside it, up to 2 x ABSORB wide, it covers: hidden by a third
 part on the page (the shirt at the armpit), they show once that one moves;
@@ -246,7 +248,8 @@ def shapes_in(recipe, solids, view):
     for group, names in groups.items():
         allpts = np.concatenate([solids[n] for n in names])
         sx, sy, _ = flat(allpts, view)
-        pad = 0.01
+        # room above for a part that rises (see extend_up)
+        pad = 0.01 + max(spec["parts"][n].get("rise", 0.0) for n in names)
         raster = Raster(sx.min() - pad, sy.max() + pad, sx.max() + pad, sy.min() - pad, spec["parts"][names[0]].get("pixels", px))
         owner = None
         for name in names:
@@ -294,6 +297,9 @@ def shapes_in(recipe, solids, view):
                     owner = None
             if part.get("close"):
                 mask = closing(mask, int(round(part["close"] * raster.px)))
+            if part.get("rise"):
+                cover = raster.coverage(solids[part["rise_under"]], view)
+                mask = extend_up(mask, int(round(part["rise"] * raster.px)), cover)
             if part.get("clean"):
                 # small spikes off and notches in a fitted garment's outline go
                 # (opening, then closing), then the outline is smoothed along
@@ -316,6 +322,20 @@ def shapes_in(recipe, solids, view):
 def opening(mask, radius):
     """Morphological opening: removes spikes and slivers thinner than 2 * radius."""
     return ~closing(~np.pad(mask, 1), radius)[1:-1, 1:-1] if radius >= 1 else mask
+
+
+def extend_up(mask, length, cover):
+    """The part goes on straight up by 'length' pixels inside 'cover' (the mask
+    of the part over it): a shoe under the trouser leg, so a hem that rounds
+    or shifts between views shows shoe, not paper, at the ankle, and the
+    hidden rise never sticks out beside the leg."""
+    has = mask.any(axis=0)
+    if not has.any() or length <= 0:
+        return mask
+    top = np.where(has, np.argmax(mask, axis=0), -1)
+    jj = np.arange(mask.shape[0])[:, None]
+    rise = has[None, :] & (jj >= top[None, :] - length) & (jj < top[None, :]) & cover
+    return mask | rise
 
 
 def extend_down(mask, length):
@@ -506,7 +526,8 @@ def view_page(recipe, solids, joints, yaw, pitch, title, only=None):
             attrs["data-anchor-depth"] = "true"
         if part.get("follow"):
             attrs["data-follow"] = " ".join(f"{j}:{r}:{s}" for j, r, s in part["follow"])
-        layer = part.get("layer") or part["bind"][0].removesuffix("_l").removesuffix("_r")
+        # the inset by kind of layer, either side (a shoe's layer "foot_l")
+        layer = (part.get("layer") or part["bind"][0]).removesuffix("_l").removesuffix("_r")
         inset = part.get("inset", INSETS.get(layer, 0.0))
         if inset:
             attrs["data-depth"] = f"{-inset:.4f}"
