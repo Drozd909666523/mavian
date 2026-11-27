@@ -249,7 +249,7 @@ absent in that view.
 
 `assets/ren_*.svg` is the test character: pages generated from a MakeHuman
 character (CC0 assets) by `tools/character/mh`, which also draws the true view
-at any angle and in any pose, to measure the engine against (see STATE.md).
+at any angle and in any pose, to measure the engine against.
 
 ### Page format (SVG)
 
