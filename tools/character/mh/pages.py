@@ -26,8 +26,9 @@ head's parts only through the opening of the neck).
 hem, the part can carry overlap with the trousers on a level page and show
 only the exposed fabric when seen under their waist.
 "row_quarter_parts" adds selected parts to three-quarter pages off eye level.
-"rise" (metres) carries a part straight up inside the part "rise_under" that
-covers it: a shoe under the trouser leg, so the hem never shows paper above it.
+"rise" (metres) carries a part up to the bottom of the part "rise_under" over
+it and that far into it: the shoe's fill under the trouser leg, so the hem
+never shows paper above it.
 "absorb" lists parts drawn under this one (the arm under its sleeve) whose
 thin strips beside it, up to 2 x ABSORB wide, it covers: hidden by a third
 part on the page (the shirt at the armpit), they show once that one moves;
@@ -325,16 +326,17 @@ def opening(mask, radius):
 
 
 def extend_up(mask, length, cover):
-    """The part goes on straight up by 'length' pixels inside 'cover' (the mask
-    of the part over it): a shoe under the trouser leg, so a hem that rounds
-    or shifts between views shows shoe, not paper, at the ankle, and the
-    hidden rise never sticks out beside the leg."""
-    has = mask.any(axis=0)
+    """The part goes on up to the bottom of 'cover' (the mask of the part over
+    it) and 'length' pixels into it, column by column: a shoe under the trouser
+    leg, so a hem that rounds or shifts between views shows shoe, not paper,
+    at the ankle, and nothing reaches up beside the leg."""
+    has = mask.any(axis=0) & cover.any(axis=0)
     if not has.any() or length <= 0:
         return mask
-    top = np.where(has, np.argmax(mask, axis=0), -1)
+    top = np.argmax(mask, axis=0)
+    bottom = mask.shape[0] - 1 - np.argmax(cover[::-1], axis=0)
     jj = np.arange(mask.shape[0])[:, None]
-    rise = has[None, :] & (jj >= top[None, :] - length) & (jj < top[None, :]) & cover
+    rise = has[None, :] & (jj >= bottom[None, :] - length) & (jj < top[None, :])
     return mask | rise
 
 

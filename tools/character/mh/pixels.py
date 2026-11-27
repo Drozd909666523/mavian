@@ -71,7 +71,9 @@ def truth_labels(recipe, solids, view, names):
     image = Image.new("I", (W, H), -1)
     draw = ImageDraw.Draw(image)
     for name in pages.draw_order(recipe, merged, shapes, view):
-        if name in names:
+        # a part that rises under another (the shoe's fill under the hem) only
+        # stands in for what the true view has there: the truth has none
+        if name in names and not recipe["pages"]["parts"][name].get("rise"):
             draw.polygon([(W / 2 + x * PX, H / 2 - (y - CENTRE_Y) * PX) for x, y in shapes[name]], fill=names.index(name))
     return np.asarray(image, dtype=np.int32)
 

@@ -170,13 +170,43 @@
     "pixels_per_metre": 2500,
     "simplify": 0.0006,
     "parts": {
+      "ankle_l": {
+        "bind": [
+          "foot_l"
+        ],
+        "fill": "#2f3a58",
+        "layer": "foot_l",
+        "group": "foot_l",
+        "order": 0,
+        "line": 0,
+        "solid": "shoe_l",
+        "rise": 0.012,
+        "rise_under": "leg_l",
+        "support": 4
+      },
       "shoe_l": {
         "bind": [
           "foot_l"
         ],
         "fill": "#2f3a58",
         "layer": "foot_l",
-        "line": 0.5
+        "line": 0.5,
+        "group": "foot_l",
+        "order": 1
+      },
+      "ankle_r": {
+        "bind": [
+          "foot_r"
+        ],
+        "fill": "#2f3a58",
+        "layer": "foot_r",
+        "group": "foot_r",
+        "order": 0,
+        "line": 0,
+        "solid": "shoe_r",
+        "rise": 0.012,
+        "rise_under": "leg_r",
+        "support": 4
       },
       "shoe_r": {
         "bind": [
@@ -184,7 +214,9 @@
         ],
         "fill": "#2f3a58",
         "layer": "foot_r",
-        "line": 0.5
+        "line": 0.5,
+        "group": "foot_r",
+        "order": 1
       },
       "leg_l": {
         "bind": [
@@ -583,9 +615,7 @@
       "brow_r",
       "hair",
       "hips",
-      "tee",
-      "shoe_l",
-      "shoe_r"
+      "tee"
     ],
     "quarter_parts": [
       "hand_l",
@@ -598,13 +628,13 @@
       "leg_l",
       "leg_r",
       "shoe_l",
-      "shoe_r"
+      "shoe_r",
+      "ankle_l",
+      "ankle_r"
     ],
     "row_quarter_parts": [
       "hips",
-      "tee",
-      "shoe_l",
-      "shoe_r"
+      "tee"
     ]
   },
   "hands": {
