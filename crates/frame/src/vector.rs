@@ -318,6 +318,40 @@ fn join_contours(
             }
         }
     }
+    // Parts joined to one root (two legs on the hips) are one surface where
+    // they overlap inside the root's fill: the line between them starts below
+    // it, where the legs part (the crotch), as an occluding contour does.
+    let mut siblings = Vec::new();
+    for (a, ra, ..) in &joins {
+        for (z, rz, ..) in &joins {
+            if a != z && ra == rz && !siblings.contains(&(*a, *z, *ra)) {
+                siblings.push((*a, *z, *ra));
+            }
+        }
+    }
+    // screen bone where a limb leaves its root: (start, end) of the length merged
+    let merged: BTreeMap<u32, (Point2, Point2)> = drawing
+        .parts()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let DrawKind::Contour { bind, .. } = &p.kind else { return None };
+            if p.style.root.is_none() || bind.len() < 2 {
+                return None;
+            }
+            let (a, z) = (fig.joints[bind[0]], fig.joints[bind[1]]);
+            let end = a + (z - a) * 0.27;
+            let (pa, pz) = (b.cam.project(a)?, b.cam.project(end)?);
+            Some((ids[i][0], ((pa.x, pa.y), (pz.x, pz.y))))
+        })
+        .collect();
+    let near_root = |id: u32, p: Point2| {
+        merged.get(&id).is_some_and(|(a, z)| {
+            let d = sub(*z, *a);
+            let l2 = dot(d, d);
+            l2 > 1e-9 && dot(sub(p, *a), d) / l2 < 1.0
+        })
+    };
     let curves = b.curves.split_off(first_curve);
     for c in curves {
         let screen: Vec<Option<Point2>> = c.points.iter().map(|p| b.cam.project(*p).map(|p| (p.x, p.y))).collect();
@@ -325,7 +359,18 @@ fn join_contours(
         let hidden: Vec<_> = (0..n)
             .map(|i| {
                 let Some(p) = screen[i] else { return false };
-                joins.iter().any(|(a, z, center, r)| {
+                let across = |keep: &[u32]| {
+                    let (prev, next) = (screen[(i + n - 1) % n].unwrap_or(p), screen[(i + 1) % n].unwrap_or(p));
+                    let d = sub(next, prev);
+                    let l = length(d);
+                    if l < 1e-9 {
+                        return true;
+                    }
+                    let off = (-d.1 / l * 1.5, d.0 / l * 1.5);
+                    [(p.0 + off.0, p.1 + off.1), (p.0 - off.0, p.1 - off.1)].iter().map(|q| seen(*q)).all(|s| s.is_none_or(|s| keep.contains(&s)))
+                };
+                let sibling = siblings.iter().any(|(a, z, root)| *a == c.id && inside(p, *z) && near_root(*a, p) && across(&[*a, *z, *root]));
+                sibling || joins.iter().any(|(a, z, center, r)| {
                     let other = if c.id == *a {
                         *z
                     } else if c.id == *z {
@@ -352,10 +397,32 @@ fn join_contours(
                         .all(|s| s.is_none_or(|s| s == c.id || s == other))
                 })
             })
-            .collect();
+            .collect::<Vec<_>>();
         if !hidden.iter().any(|h| *h) {
             b.curves.push(c);
             continue;
+        }
+        // a scrap of line left between hidden stretches (shorter than SCRAP)
+        // reads as a dot: hide it too
+        let mut hidden = hidden;
+        let first = hidden.iter().position(|h| *h).unwrap();
+        let mut k = 0;
+        while k < n {
+            let i = (first + k) % n;
+            if hidden[i] {
+                k += 1;
+                continue;
+            }
+            let run: Vec<usize> = (k..n).map(|k| (first + k) % n).take_while(|i| !hidden[*i]).collect();
+            k += run.len();
+            let bounded = c.closed || (run[0] > 0 && run[run.len() - 1] < n - 1 && run[0] <= run[run.len() - 1]);
+            let long = run.windows(2).map(|w| screen[w[0]].zip(screen[w[1]]).map_or(0.0, |(a, z)| length(sub(z, a)))).sum::<f64>();
+            let px = b.cam.project(c.points[run[0]]).map_or(0.0, |q| q.scale * scale * SCRAP);
+            if bounded && long < px {
+                for i in run {
+                    hidden[i] = true;
+                }
+            }
         }
         let start = if c.closed { hidden.iter().position(|h| *h).unwrap() + 1 } else { 0 };
         let mut run = Vec::new();
@@ -394,6 +461,8 @@ pub(super) fn held_by(motion: Option<&mavian_scene::Motion>) -> Option<(usize, u
 }
 /// Depth step between neighbouring parts of one layer, metres at actor scale 1.
 const LAYER_STEP: f64 = 0.0005;
+/// Shortest piece of a seam-cut outline kept, metres at actor scale 1.
+const SCRAP: f64 = 0.012;
 /// Yaw and pitch (degrees) at which the camera sees joint `j`'s own frame.
 pub(super) fn view_angles(fig: &mavian_rig::Figure, cam: &mavian_scene::Camera, j: usize) -> (f64, f64) {
     frame_angles(fig.joints[j], &fig.rots[j], cam)

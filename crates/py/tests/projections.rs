@@ -48,12 +48,13 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     ];
     for p in drawing.parts() {
         let DrawKind::Contour { keys, .. } = &p.kind else { panic!("{} is not a drawn contour", p.name) };
+        // five pitch rows (-60, -30, -15, 30, 60) of four main and four quarter pages
         let expected = if p.name.starts_with("hand_") || matches!(p.name.as_str(), "hair" | "face") {
-            40
+            8 + 5 * 8
         } else if matches!(p.name.as_str(), "hips" | "tee") {
-            36
+            4 + 5 * 8
         } else if rows.contains(&p.name.as_str()) {
-            20
+            4 + 5 * 4
         } else if p.name == "neck" {
             8
         } else {

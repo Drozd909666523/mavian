@@ -21,8 +21,10 @@ for side in ("l", "r"):
 FEET = [("l", "foot_l", "toe_l"), ("r", "foot_r", "toe_r")]
 
 
-# Partial pitch rows for the head, hands, hips and shirt, in degrees.
-ROWS = (-60, -30, 30, 60)
+# Partial pitch rows for the head, hands, hips and shirt, in degrees. From
+# below the thighs hide the shirt's hem fast past 15 degrees and hardly before:
+# a row at -15 keeps the hem whole near eye level.
+ROWS = (-60, -30, -15, 30, 60)
 
 
 def pages(names, pitch=0):
