@@ -53,7 +53,7 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
         let expected = if p.name.starts_with("shoe_") {
             // and eighth views on every row, and a row of their own at 15
             8 + 5 * 8 + 6 * 8 + 16
-        } else if p.name.starts_with("hand_") || matches!(p.name.as_str(), "hair" | "face" | "hips" | "tee" | "ankle_l" | "ankle_r") {
+        } else if p.name.starts_with("hand_") || matches!(p.name.as_str(), "hair" | "face" | "head" | "ear_l" | "ear_r" | "hips" | "tee" | "ankle_l" | "ankle_r") {
             8 + 5 * 8
         } else if rows.contains(&p.name.as_str()) {
             4 + 5 * 4

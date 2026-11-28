@@ -696,7 +696,10 @@
       "shoe_l",
       "shoe_r",
       "ankle_l",
-      "ankle_r"
+      "ankle_r",
+      "ear_l",
+      "ear_r",
+      "head"
     ],
     "row_quarter_parts": [
       "hips",
