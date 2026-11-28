@@ -240,7 +240,7 @@ def contour(mask, raster, eps, smooth=0.0):
 
 
 ABSORB = 0.006   # metres, see "absorb"
-PAGE_SETS = ("rows", "quarter_parts", "row_quarter_parts", "fine_parts")   # which pages hold which parts: not the truth
+PAGE_SETS = ("rows", "quarter_parts", "row_quarter_parts", "fine_parts", "part_rows")   # which pages hold which parts: not the truth
 
 
 def truth_key(recipe):
@@ -441,6 +441,30 @@ def support_marks(points, count):
     return {f"s{k:02d}": tuple(pts[o]) for k, o in enumerate(order)}
 
 
+def radial_marks(points, count):
+    """Marks where 'count' rays from the middle of the outline's box (scaled to
+    a square, offset half a step) cross it. Unlike the farthest points, which
+    jump across a waist (a shoe's sole) as it turns, these stay spread along
+    straight and hollow stretches, so like stretches of two pages blend."""
+    q = np.asarray(points, dtype=float)
+    centre, radii = (q.min(0) + q.max(0)) / 2, np.maximum((q.max(0) - q.min(0)) / 2, 1e-9)
+    a = (q - centre) / radii
+    d = np.roll(a, -1, axis=0) - a
+    found = {}
+    for k in range(count):
+        angle = 2 * np.pi * (k + 0.5) / count
+        ray = np.array([np.cos(angle), np.sin(angle)])
+        den = ray[0] * d[:, 1] - ray[1] * d[:, 0]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (a[:, 0] * d[:, 1] - a[:, 1] * d[:, 0]) / den
+            f = (a[:, 0] * ray[1] - a[:, 1] * ray[0]) / den
+        hits = t[(np.abs(den) > 1e-15) & (t > 0) & (f >= 0) & (f < 1)]
+        if not len(hits):
+            return {}   # a page the model reads then fails to load, naming it
+        found[f"r{k:02d}"] = tuple(centre + hits.max() * ray * radii)   # the outermost crossing
+    return found
+
+
 def draw_order(recipe, solids, shapes, view):
     """Parts in drawing order: groups nearer the camera where they overlap come
     later (an arm over the shirt seen from its side, under it from the other),
@@ -545,6 +569,8 @@ def view_page(recipe, solids, joints, yaw, pitch, title, only=None):
         kind = part.get("marks", "support")
         if kind == "support":
             found = support_marks(points, part.get("support", spec.get("support", 12)))
+        elif kind == "radial":
+            found = radial_marks(points, part.get("support", spec.get("support", 12)))
         elif kind == "ends":
             a, b = project(joints[part["bind"][0]], view), project(joints[part["bind"][-1]], view)
             if abs(a[0] - b[0]) + abs(a[1] - b[1]) < 1e-6:
@@ -612,6 +638,14 @@ def main():
             held = [n for n in recipe["pages"].get("fine_parts", []) if p == 0 or n in recipe["pages"].get("rows", [])]
             if held:
                 views.update({f"{recipe['name']}_{name}_fine{suffix}": (yaw, p, held) for yaw, name in EIGHTHS.items()})
+    if rows:
+        # Rows of their own for a few parts at every yaw the generator draws
+        # them (main, three-quarter and eighth views): seen from a little above
+        # eye level a shoe's toe dips fast, too fast to blend from 0 to 30.
+        for p, held in recipe["pages"].get("part_rows", {}).items():
+            p = int(p)
+            for names, kind in ((MAIN, ""), (QUARTERS, "_parts"), (EIGHTHS, "_fine")):
+                views.update({f"{recipe['name']}_{name}{kind}_pitch{p:+d}": (yaw, p, held) for yaw, name in names.items()})
     if "--grid" in sys.argv:
         target = ROOT / "out" / "characters" / recipe["name"] / "views"
         target.mkdir(parents=True, exist_ok=True)

@@ -24,18 +24,18 @@
     <circle data-mark="s09" data-of="ankle_l" cx="0.17516" cy="-0.10349" r="0.004" />
     <circle data-mark="s10" data-of="ankle_l" cx="0.18836" cy="-0.11069" r="0.004" />
     <circle data-mark="s11" data-of="ankle_l" cx="0.19436" cy="-0.12109" r="0.004" />
-    <circle data-mark="s00" data-of="shoe_l" cx="0.30099" cy="-0.03589" r="0.004" />
-    <circle data-mark="s01" data-of="shoe_l" cx="0.25570" cy="-0.10440" r="0.004" />
-    <circle data-mark="s02" data-of="shoe_l" cx="0.15076" cy="-0.19313" r="0.004" />
-    <circle data-mark="s03" data-of="shoe_l" cx="0.13118" cy="-0.19434" r="0.004" />
-    <circle data-mark="s04" data-of="shoe_l" cx="0.11117" cy="-0.18321" r="0.004" />
-    <circle data-mark="s05" data-of="shoe_l" cx="0.09481" cy="-0.15229" r="0.004" />
-    <circle data-mark="s06" data-of="shoe_l" cx="0.09471" cy="-0.14229" r="0.004" />
-    <circle data-mark="s07" data-of="shoe_l" cx="0.20704" cy="-0.00349" r="0.004" />
-    <circle data-mark="s08" data-of="shoe_l" cx="0.24676" cy="0.02051" r="0.004" />
-    <circle data-mark="s09" data-of="shoe_l" cx="0.27155" cy="0.02067" r="0.004" />
-    <circle data-mark="s10" data-of="shoe_l" cx="0.29458" cy="0.00550" r="0.004" />
-    <circle data-mark="s11" data-of="shoe_l" cx="0.30303" cy="-0.01272" r="0.004" />
+    <circle data-mark="r00" data-of="shoe_l" cx="0.25731" cy="-0.10273" r="0.004" />
+    <circle data-mark="r01" data-of="shoe_l" cx="0.23424" cy="-0.12314" r="0.004" />
+    <circle data-mark="r02" data-of="shoe_l" cx="0.21329" cy="-0.14191" r="0.004" />
+    <circle data-mark="r03" data-of="shoe_l" cx="0.17553" cy="-0.17785" r="0.004" />
+    <circle data-mark="r04" data-of="shoe_l" cx="0.10881" cy="-0.18046" r="0.004" />
+    <circle data-mark="r05" data-of="shoe_l" cx="0.11518" cy="-0.10987" r="0.004" />
+    <circle data-mark="r06" data-of="shoe_l" cx="0.15461" cy="-0.07406" r="0.004" />
+    <circle data-mark="r07" data-of="shoe_l" cx="0.16981" cy="-0.05602" r="0.004" />
+    <circle data-mark="r08" data-of="shoe_l" cx="0.18525" cy="-0.03289" r="0.004" />
+    <circle data-mark="r09" data-of="shoe_l" cx="0.22380" cy="0.00981" r="0.004" />
+    <circle data-mark="r10" data-of="shoe_l" cx="0.29076" cy="0.00909" r="0.004" />
+    <circle data-mark="r11" data-of="shoe_l" cx="0.29023" cy="-0.06101" r="0.004" />
     <circle data-mark="s00" data-of="ankle_r" cx="-0.08570" cy="0.06327" r="0.004" />
     <circle data-mark="s01" data-of="ankle_r" cx="-0.09810" cy="0.04207" r="0.004" />
     <circle data-mark="s02" data-of="ankle_r" cx="-0.12850" cy="0.02567" r="0.004" />
@@ -48,18 +48,18 @@
     <circle data-mark="s09" data-of="ankle_r" cx="-0.10690" cy="0.13967" r="0.004" />
     <circle data-mark="s10" data-of="ankle_r" cx="-0.09090" cy="0.13007" r="0.004" />
     <circle data-mark="s11" data-of="ankle_r" cx="-0.08090" cy="0.10087" r="0.004" />
-    <circle data-mark="s00" data-of="shoe_r" cx="0.02435" cy="0.21167" r="0.004" />
-    <circle data-mark="s01" data-of="shoe_r" cx="-0.05420" cy="0.11587" r="0.004" />
-    <circle data-mark="s02" data-of="shoe_r" cx="-0.13970" cy="0.05306" r="0.004" />
-    <circle data-mark="s03" data-of="shoe_r" cx="-0.15925" cy="0.05402" r="0.004" />
-    <circle data-mark="s04" data-of="shoe_r" cx="-0.17776" cy="0.06724" r="0.004" />
-    <circle data-mark="s05" data-of="shoe_r" cx="-0.19100" cy="0.09647" r="0.004" />
-    <circle data-mark="s06" data-of="shoe_r" cx="-0.19107" cy="0.10887" r="0.004" />
-    <circle data-mark="s07" data-of="shoe_r" cx="-0.10985" cy="0.21730" r="0.004" />
-    <circle data-mark="s08" data-of="shoe_r" cx="-0.04810" cy="0.25673" r="0.004" />
-    <circle data-mark="s09" data-of="shoe_r" cx="-0.00373" cy="0.25955" r="0.004" />
-    <circle data-mark="s10" data-of="shoe_r" cx="0.01266" cy="0.25046" r="0.004" />
-    <circle data-mark="s11" data-of="shoe_r" cx="0.02622" cy="0.22843" r="0.004" />
+    <circle data-mark="r00" data-of="shoe_r" cx="-0.02926" cy="0.14326" r="0.004" />
+    <circle data-mark="r01" data-of="shoe_r" cx="-0.04744" cy="0.12329" r="0.004" />
+    <circle data-mark="r02" data-of="shoe_r" cx="-0.06751" cy="0.10353" r="0.004" />
+    <circle data-mark="r03" data-of="shoe_r" cx="-0.10569" cy="0.07293" r="0.004" />
+    <circle data-mark="r04" data-of="shoe_r" cx="-0.17657" cy="0.06606" r="0.004" />
+    <circle data-mark="r05" data-of="shoe_r" cx="-0.18105" cy="0.13147" r="0.004" />
+    <circle data-mark="r06" data-of="shoe_r" cx="-0.14684" cy="0.17366" r="0.004" />
+    <circle data-mark="r07" data-of="shoe_r" cx="-0.12560" cy="0.19872" r="0.004" />
+    <circle data-mark="r08" data-of="shoe_r" cx="-0.10126" cy="0.22508" r="0.004" />
+    <circle data-mark="r09" data-of="shoe_r" cx="-0.05541" cy="0.25405" r="0.004" />
+    <circle data-mark="r10" data-of="shoe_r" cx="0.01355" cy="0.24954" r="0.004" />
+    <circle data-mark="r11" data-of="shoe_r" cx="0.00346" cy="0.17918" r="0.004" />
     <circle data-mark="s00" data-of="hand_l" cx="0.33598" cy="-0.60752" r="0.004" />
     <circle data-mark="s01" data-of="hand_l" cx="0.31709" cy="-0.64348" r="0.004" />
     <circle data-mark="s02" data-of="hand_l" cx="0.30140" cy="-0.65394" r="0.004" />

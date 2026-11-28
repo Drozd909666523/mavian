@@ -58,10 +58,21 @@ def fine(names):
             for p in (0,) + ROWS for angle, name in names.items()}
 
 
+# A row of their own for the shoes: from a little above eye level the toe
+# dips fast, too fast to blend between the level row and the one at 30.
+SHOE_ROWS = (15,)
+
+
+def shoe_rows():
+    return {(angle, p): Projection.from_svg(ASSET_DIR / f"ren_{name}{kind}_pitch{p:+d}.svg")
+            for p in SHOE_ROWS for names, kind in ((MAIN, ""), (QUARTER, "_parts"), (EIGHTH, "_fine"))
+            for angle, name in names.items()}
+
+
 def rows(names):
     return {k: v for p in (0,) + ROWS for k, v in pages(names, p).items()}
 
 
-MODEL = poses(Model.from_projections("ren", PARENTS, {**rows(MAIN), **parts(QUARTER), **fine(EIGHTH)}, feet=FEET, shadow=.3))
+MODEL = poses(Model.from_projections("ren", PARENTS, {**rows(MAIN), **parts(QUARTER), **fine(EIGHTH), **shoe_rows()}, feet=FEET, shadow=.3))
 MODEL_LEVEL = poses(Model.from_projections("ren_level", PARENTS, pages(MAIN), feet=FEET, shadow=.3))
 MODEL_8 = poses(Model.from_projections("ren_8", PARENTS, {**pages(MAIN), **pages(QUARTER)}, feet=FEET, shadow=.3))

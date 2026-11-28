@@ -51,8 +51,8 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
         let DrawKind::Contour { keys, .. } = &p.kind else { panic!("{} is not a drawn contour", p.name) };
         // five pitch rows (-60, -30, -15, 30, 60) of four main and four quarter pages
         let expected = if p.name.starts_with("shoe_") {
-            // and eighth views on every row
-            8 + 5 * 8 + 6 * 8
+            // and eighth views on every row, and a row of their own at 15
+            8 + 5 * 8 + 6 * 8 + 16
         } else if p.name.starts_with("hand_") || matches!(p.name.as_str(), "hair" | "face" | "hips" | "tee" | "ankle_l" | "ankle_r") {
             8 + 5 * 8
         } else if rows.contains(&p.name.as_str()) {

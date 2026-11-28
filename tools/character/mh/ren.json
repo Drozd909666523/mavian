@@ -222,7 +222,8 @@
         "group": "foot_l",
         "order": 1,
         "clean": 0.006,
-        "smooth": 0.012
+        "smooth": 0.012,
+        "marks": "radial"
       },
       "ankle_r": {
         "bind": [
@@ -276,7 +277,8 @@
         "group": "foot_r",
         "order": 1,
         "clean": 0.006,
-        "smooth": 0.012
+        "smooth": 0.012,
+        "marks": "radial"
       },
       "leg_l": {
         "bind": [
@@ -707,7 +709,13 @@
     "fine_parts": [
       "shoe_l",
       "shoe_r"
-    ]
+    ],
+    "part_rows": {
+      "15": [
+        "shoe_l",
+        "shoe_r"
+      ]
+    }
   },
   "hands": {
     "curl": 25,
