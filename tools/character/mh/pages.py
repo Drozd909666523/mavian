@@ -54,6 +54,8 @@ from solids import basis, ccw, curves, ends, extremes, project, simplify, trace
 ROOT = Path(__file__).resolve().parents[3]
 MAIN = {0: "front", 90: "right", -180: "back", -90: "left"}
 QUARTERS = {45: "right_front", -45: "left_front", 135: "right_back", -135: "left_back"}
+# eighth views between the main and three-quarter ones (see --fine-parts)
+EIGHTHS = {a * s: f"{'right' if s > 0 else 'left'}{a:05.1f}".replace(".", "_") for a in (22.5, 67.5, 112.5, 157.5) for s in (1, -1)}
 # How far each layer sits behind its neighbours where they meet, metres: the
 # neck behind the head, a leg behind the jacket's hem, a boot behind the trousers.
 INSETS = {"head": 0.0, "neck": 0.025, "torso": 0.012, "pelvis": 0.012, "arm": 0.02, "hand": 0.035, "leg": 0.04, "foot": 0.06}
@@ -238,7 +240,7 @@ def contour(mask, raster, eps, smooth=0.0):
 
 
 ABSORB = 0.006   # metres, see "absorb"
-PAGE_SETS = ("rows", "quarter_parts", "row_quarter_parts")   # which pages hold which parts: not the truth
+PAGE_SETS = ("rows", "quarter_parts", "row_quarter_parts", "fine_parts")   # which pages hold which parts: not the truth
 
 
 def truth_key(recipe):
@@ -599,6 +601,17 @@ def main():
                 pitched = held + recipe["pages"].get("row_quarter_parts", [])
                 held = [n for n in pitched if n in recipe["pages"].get("rows", [])]
             views.update({f"{recipe['name']}_{name}_parts{suffix}": (yaw, p, held) for yaw, name in QUARTERS.items()})
+    if "--fine-parts" in sys.argv:
+        # Eighth views of parts whose outline changes too much
+        # between a main and a three-quarter view to blend (a shoe's toe
+        # coming round tapers; the blend of the round front and the pointed
+        # three-quarter toe is a blunt blob).
+        # On the rows too, for those of them that have rows.
+        for p in [0] + rows:
+            suffix = f"_pitch{p:+d}" if p else ""
+            held = [n for n in recipe["pages"].get("fine_parts", []) if p == 0 or n in recipe["pages"].get("rows", [])]
+            if held:
+                views.update({f"{recipe['name']}_{name}_fine{suffix}": (yaw, p, held) for yaw, name in EIGHTHS.items()})
     if "--grid" in sys.argv:
         target = ROOT / "out" / "characters" / recipe["name"] / "views"
         target.mkdir(parents=True, exist_ok=True)

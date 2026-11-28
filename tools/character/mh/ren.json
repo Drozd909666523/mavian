@@ -673,7 +673,9 @@
       "hips",
       "tee",
       "ankle_l",
-      "ankle_r"
+      "ankle_r",
+      "shoe_l",
+      "shoe_r"
     ],
     "quarter_parts": [
       "hand_l",
@@ -694,7 +696,13 @@
       "hips",
       "tee",
       "ankle_l",
-      "ankle_r"
+      "ankle_r",
+      "shoe_l",
+      "shoe_r"
+    ],
+    "fine_parts": [
+      "shoe_l",
+      "shoe_r"
     ]
   },
   "hands": {
