@@ -179,10 +179,38 @@
         "group": "foot_l",
         "order": 0,
         "line": 0,
-        "solid": "shoe_l",
-        "rise": 0.012,
-        "rise_under": "leg_l",
-        "support": 4
+        "support": 12,
+        "tube": {
+          "joint": "foot_l",
+          "toward": "knee_l",
+          "rings": [
+            [
+              -0.0285,
+              0.021,
+              0.036
+            ],
+            [
+              -0.0145,
+              0.035,
+              0.051
+            ],
+            [
+              0.0315,
+              0.039,
+              0.054
+            ],
+            [
+              0.0685,
+              0.032,
+              0.043
+            ],
+            [
+              0.0735,
+              0.001,
+              0.001
+            ]
+          ]
+        }
       },
       "shoe_l": {
         "bind": [
@@ -203,10 +231,38 @@
         "group": "foot_r",
         "order": 0,
         "line": 0,
-        "solid": "shoe_r",
-        "rise": 0.012,
-        "rise_under": "leg_r",
-        "support": 4
+        "support": 12,
+        "tube": {
+          "joint": "foot_r",
+          "toward": "knee_r",
+          "rings": [
+            [
+              -0.0285,
+              0.021,
+              0.036
+            ],
+            [
+              -0.0145,
+              0.035,
+              0.051
+            ],
+            [
+              0.0315,
+              0.039,
+              0.054
+            ],
+            [
+              0.0685,
+              0.032,
+              0.043
+            ],
+            [
+              0.0735,
+              0.001,
+              0.001
+            ]
+          ]
+        }
       },
       "shoe_r": {
         "bind": [
@@ -615,7 +671,9 @@
       "brow_r",
       "hair",
       "hips",
-      "tee"
+      "tee",
+      "ankle_l",
+      "ankle_r"
     ],
     "quarter_parts": [
       "hand_l",
@@ -634,7 +692,9 @@
     ],
     "row_quarter_parts": [
       "hips",
-      "tee"
+      "tee",
+      "ankle_l",
+      "ankle_r"
     ]
   },
   "hands": {

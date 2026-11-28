@@ -26,9 +26,7 @@ head's parts only through the opening of the neck).
 hem, the part can carry overlap with the trousers on a level page and show
 only the exposed fabric when seen under their waist.
 "row_quarter_parts" adds selected parts to three-quarter pages off eye level.
-"rise" (metres) carries a part up to the bottom of the part "rise_under" over
-it and that far into it: the shoe's fill under the trouser leg, so the hem
-never shows paper above it.
+"tube" builds a part's solid as a tube of rings along a bone (see tube_solid).
 "absorb" lists parts drawn under this one (the arm under its sleeve) whose
 thin strips beside it, up to 2 x ABSORB wide, it covers: hidden by a third
 part on the page (the shirt at the armpit), they show once that one moves;
@@ -69,10 +67,37 @@ def follow_fits(recipe):
 
 
 def load(recipe, pose=None):
-    """Part solids and joints at rest, or in a pose exported with export.py --poses."""
+    """Part solids and joints at rest, or in a pose exported with export.py --poses.
+    Parts with a "tube" get their solid built from it (see tube_solid)."""
     data = np.load(ROOT / "out" / "characters" / recipe["name"] / (f"solids-{pose}.npz" if pose else "solids.npz"))
     solids = {k[5:]: data[k].astype(np.float64) for k in data.files if k.startswith("part:")}
-    return solids, json.loads(str(data["joints"]))
+    joints = json.loads(str(data["joints"]))
+    for name, part in recipe["pages"]["parts"].items():
+        if part.get("tube"):
+            solids[name] = tube_solid(part["tube"], joints)
+    return solids, joints
+
+
+def tube_solid(tube, joints, segments=32):
+    """Triangles of a closed tube along the bone from "joint" towards "toward":
+    each ring (h, rx, rz) sits h metres along the bone, an ellipse with radius
+    rx across (the body's x) and rz front to back. A shoe's shaft: a round
+    lineless fill from inside the shoe up under the trouser hem, so hem and shoe
+    never part over paper whatever the view, with no corners of its own."""
+    origin = np.array(joints[tube["joint"]])
+    axis = np.array(joints[tube["toward"]]) - origin
+    axis /= np.linalg.norm(axis)
+    across = np.array([1.0, 0.0, 0.0]) - axis[0] * axis
+    across /= np.linalg.norm(across)
+    front = np.cross(across, axis)
+    a = np.arange(segments + 1) * 2 * np.pi / segments
+    rings = [origin + h * axis + rx * np.cos(a)[:, None] * across + rz * np.sin(a)[:, None] * front
+             for h, rx, rz in tube["rings"]]
+    tris = []
+    for lo, hi in zip(rings, rings[1:]):
+        for i in range(segments):
+            tris += [(lo[i], lo[i + 1], hi[i]), (hi[i], lo[i + 1], hi[i + 1])]
+    return np.array(tris)
 
 
 def flat(tris, view):
@@ -249,8 +274,7 @@ def shapes_in(recipe, solids, view):
     for group, names in groups.items():
         allpts = np.concatenate([solids[n] for n in names])
         sx, sy, _ = flat(allpts, view)
-        # room above for a part that rises (see extend_up)
-        pad = 0.01 + max(spec["parts"][n].get("rise", 0.0) for n in names)
+        pad = 0.01
         raster = Raster(sx.min() - pad, sy.max() + pad, sx.max() + pad, sy.min() - pad, spec["parts"][names[0]].get("pixels", px))
         owner = None
         for name in names:
@@ -298,9 +322,6 @@ def shapes_in(recipe, solids, view):
                     owner = None
             if part.get("close"):
                 mask = closing(mask, int(round(part["close"] * raster.px)))
-            if part.get("rise"):
-                cover = raster.coverage(solids[part["rise_under"]], view)
-                mask = extend_up(mask, int(round(part["rise"] * raster.px)), cover)
             if part.get("clean"):
                 # small spikes off and notches in a fitted garment's outline go
                 # (opening, then closing), then the outline is smoothed along
@@ -323,21 +344,6 @@ def shapes_in(recipe, solids, view):
 def opening(mask, radius):
     """Morphological opening: removes spikes and slivers thinner than 2 * radius."""
     return ~closing(~np.pad(mask, 1), radius)[1:-1, 1:-1] if radius >= 1 else mask
-
-
-def extend_up(mask, length, cover):
-    """The part goes on up to the bottom of 'cover' (the mask of the part over
-    it) and 'length' pixels into it, column by column: a shoe under the trouser
-    leg, so a hem that rounds or shifts between views shows shoe, not paper,
-    at the ankle, and nothing reaches up beside the leg."""
-    has = mask.any(axis=0) & cover.any(axis=0)
-    if not has.any() or length <= 0:
-        return mask
-    top = np.argmax(mask, axis=0)
-    bottom = mask.shape[0] - 1 - np.argmax(cover[::-1], axis=0)
-    jj = np.arange(mask.shape[0])[:, None]
-    rise = has[None, :] & (jj >= bottom[None, :] - length) & (jj < top[None, :])
-    return mask | rise
 
 
 def extend_down(mask, length):
