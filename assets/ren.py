@@ -7,13 +7,14 @@ solids give the true view at any angle (`pages.py --grid`), to measure how well
 the engine blends between pages.
 """
 from pathlib import Path as FilePath
-from mavian import Model, Projection
+from mavian import Drawing, Model, Projection
 
 INK = "#2b2a33"
 ASSET_DIR = FilePath(__file__).resolve().parent
 MAIN = {0: "front", 90: "right", -180: "back", -90: "left"}
 QUARTER = {45: "right_front", -45: "left_front", 135: "right_back", -135: "left_back"}
-# eighth views of the shoes only: their toe tapers as it turns
+# eighth views of the shoes (their toe tapers as it turns), the head's outline
+# and the far eye
 EIGHTH = {a * s: f"{'right' if s > 0 else 'left'}{a:05.1f}".replace(".", "_") for a in (22.5, 67.5, 112.5, 157.5) for s in (1, -1)}
 PARENTS = {"pelvis": None, "spine": "pelvis", "chest": "spine", "neck": "chest", "head": "neck"}
 for side in ("l", "r"):
@@ -73,6 +74,10 @@ def rows(names):
     return {k: v for p in (0,) + ROWS for k, v in pages(names, p).items()}
 
 
-MODEL = poses(Model.from_projections("ren", PARENTS, {**rows(MAIN), **parts(QUARTER), **fine(EIGHTH), **shoe_rows()}, feet=FEET, shadow=.3))
+# The far eye and brow over the face fill: near profile the cheek's fill,
+# blended between pages, covers them where the pages still show them.
+FEATURES_OVER_FACE = Drawing([], over=[(f"{feature}_{side}", "face") for feature in ("eye", "iris", "brow") for side in ("l", "r")])
+MODEL = poses(Model.from_projections("ren", PARENTS, {**rows(MAIN), **parts(QUARTER), **fine(EIGHTH), **shoe_rows()},
+                                     overlays=FEATURES_OVER_FACE, feet=FEET, shadow=.3))
 MODEL_LEVEL = poses(Model.from_projections("ren_level", PARENTS, pages(MAIN), feet=FEET, shadow=.3))
 MODEL_8 = poses(Model.from_projections("ren_8", PARENTS, {**pages(MAIN), **pages(QUARTER)}, feet=FEET, shadow=.3))

@@ -718,6 +718,27 @@
         "shoe_l",
         "shoe_r"
       ]
+    },
+    "yaw_parts": {
+      "45": [
+        "eye_l",
+        "eye_r",
+        "iris_l",
+        "iris_r",
+        "brow_l",
+        "brow_r"
+      ],
+      "22.5": [
+        "head"
+      ],
+      "67.5": [
+        "eye_l",
+        "eye_r",
+        "iris_l",
+        "iris_r",
+        "brow_l",
+        "brow_r"
+      ]
     }
   },
   "hands": {

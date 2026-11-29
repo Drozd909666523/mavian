@@ -26,6 +26,9 @@ head's parts only through the opening of the neck).
 hem, the part can carry overlap with the trousers on a level page and show
 only the exposed fabric when seen under their waist.
 "row_quarter_parts" adds selected parts to three-quarter pages off eye level.
+"yaw_parts" adds parts to the three-quarter and eighth pages at one yaw
+either side only, by its absolute value in degrees: the far eye, seen to
+70 degrees, on the 45 and 67.5 pages, the head's outline on the 22.5 pages.
 "tube" builds a part's solid as a tube of rings along a bone (see tube_solid).
 "absorb" lists parts drawn under this one (the arm under its sleeve) whose
 thin strips beside it, up to 2 x ABSORB wide, it covers: hidden by a third
@@ -240,7 +243,7 @@ def contour(mask, raster, eps, smooth=0.0):
 
 
 ABSORB = 0.006   # metres, see "absorb"
-PAGE_SETS = ("rows", "quarter_parts", "row_quarter_parts", "fine_parts", "part_rows")   # which pages hold which parts: not the truth
+PAGE_SETS = ("rows", "quarter_parts", "row_quarter_parts", "fine_parts", "part_rows", "yaw_parts")   # which pages hold which parts: not the truth
 
 
 def truth_key(recipe):
@@ -531,11 +534,39 @@ def depth_map(raster, tris, view):
     return depth
 
 
-def view_page(recipe, solids, joints, yaw, pitch, title, only=None):
-    """One page; 'only' makes it partial: views of these parts alone."""
+def main_rank(recipe, solids, yaw):
+    """Draw order on the main eye-level page nearest to a yaw: the one the
+    engine places a partial page's parts against."""
+    near = min(MAIN, key=lambda a: min((a - yaw) % 360, (yaw - a) % 360))
+    view = basis(near, 0)
+    order = draw_order(recipe, merged(recipe, solids), shapes_in(recipe, solids, view), view)
+    return {name: i for i, name in enumerate(order)}
+
+
+def placed_by(rank, drawn, placed):
+    """Move the parts in 'placed' among the others where the main page has
+    them. The engine gives a partial page's parts the main page's places of
+    the same parts in the partial page's own order. Groups that do not
+    overlap in a view (the head and a shoe) come in any order, and a head
+    drawn before a shoe there takes the shoe's place, above the hair."""
+    rest = [n for n in drawn if n not in placed]
+    # those the main page lacks (the far eye) after those it has: the engine
+    # puts such a part just above the one before it
+    moved = sorted((n for n in drawn if n in placed), key=lambda n: n not in rank)
+    if not moved:
+        return drawn
+    at = min(rank.get(n, float("inf")) for n in moved)
+    i = next((k for k, n in enumerate(rest) if rank.get(n, -1) > at), len(rest))
+    return rest[:i] + moved + rest[i:]
+
+
+def view_page(recipe, solids, joints, yaw, pitch, title, only=None, placed=None):
+    """One page; 'only' makes it partial: views of these parts alone, those
+    in 'placed' ordered as on the nearest main page."""
     spec = recipe["pages"]
     view = basis(yaw, pitch)
     shapes = shapes_in(recipe, solids, view)
+    rank = main_rank(recipe, solids, yaw) if placed else {}
     solids = merged(recipe, solids)
     root = ET.Element("svg", {"xmlns": "http://www.w3.org/2000/svg", "width": "900", "height": "1300",
                               "viewBox": "-0.6 -1.9 1.2 1.95", "data-mavian-scale": "1", "data-mavian-origin": "0 0",
@@ -544,7 +575,7 @@ def view_page(recipe, solids, joints, yaw, pitch, title, only=None):
     drawn = draw_order(recipe, solids, shapes, view)
     if only is not None:
         root.set("data-mavian-parts", " ".join(only))
-        drawn = [name for name in drawn if name in only]
+        drawn = placed_by(rank, [name for name in drawn if name in only], placed or [])
     marks = []
     for name in drawn:
         part, points = spec["parts"][name], shapes[name]
@@ -616,17 +647,22 @@ def main():
     # Partial rows hold the parts whose silhouette needs a drawn pitch view.
     # Pitch in degrees, positive when seen from above.
     views.update({f"{recipe['name']}_{name}_pitch{p:+d}": (yaw, p, recipe["pages"].get("rows")) for p in rows for yaw, name in MAIN.items()})
+    # parts a few partial pages hold at one yaw either side only (the far eye
+    # on the front three-quarter and eighth pages, not on the back ones)
+    at_yaw = {float(a): held for a, held in recipe["pages"].get("yaw_parts", {}).items()}
+    placed = {}
     if "--quarter-parts" in sys.argv:
         # Three-quarter views of the selected parts, level and in the rows.
         for p in [0] + rows:
             suffix = f"_pitch{p:+d}" if p else ""
-            # off eye level only the parts that have rows there, so no part
-            # gets a row of three-quarter views without the main ones
-            held = recipe["pages"].get("quarter_parts", [])
-            if p != 0:
-                pitched = held + recipe["pages"].get("row_quarter_parts", [])
-                held = [n for n in pitched if n in recipe["pages"].get("rows", [])]
-            views.update({f"{recipe['name']}_{name}_parts{suffix}": (yaw, p, held) for yaw, name in QUARTERS.items()})
+            for yaw, name in QUARTERS.items():
+                # off eye level only the parts that have rows there, so no part
+                # gets a row of three-quarter views without the main ones
+                held = recipe["pages"].get("quarter_parts", []) + at_yaw.get(abs(yaw), [])
+                if p != 0:
+                    pitched = held + recipe["pages"].get("row_quarter_parts", [])
+                    held = [n for n in pitched if n in recipe["pages"].get("rows", [])]
+                views[f"{recipe['name']}_{name}_parts{suffix}"] = (yaw, p, held)
     if "--fine-parts" in sys.argv:
         # Eighth views of parts whose outline changes too much
         # between a main and a three-quarter view to blend (a shoe's toe
@@ -635,9 +671,12 @@ def main():
         # On the rows too, for those of them that have rows.
         for p in [0] + rows:
             suffix = f"_pitch{p:+d}" if p else ""
-            held = [n for n in recipe["pages"].get("fine_parts", []) if p == 0 or n in recipe["pages"].get("rows", [])]
-            if held:
-                views.update({f"{recipe['name']}_{name}_fine{suffix}": (yaw, p, held) for yaw, name in EIGHTHS.items()})
+            for yaw, name in EIGHTHS.items():
+                held = recipe["pages"].get("fine_parts", []) + at_yaw.get(abs(yaw), [])
+                held = [n for n in held if p == 0 or n in recipe["pages"].get("rows", [])]
+                if held:
+                    views[f"{recipe['name']}_{name}_fine{suffix}"] = (yaw, p, held)
+                    placed[f"{recipe['name']}_{name}_fine{suffix}"] = [n for n in at_yaw.get(abs(yaw), []) if n in held]
     if rows:
         # Rows of their own for a few parts at every yaw the generator draws
         # them (main, three-quarter and eighth views): seen from a little above
@@ -650,16 +689,16 @@ def main():
         target = ROOT / "out" / "characters" / recipe["name"] / "views"
         target.mkdir(parents=True, exist_ok=True)
         views = {f"yaw{yaw:+04d}_pitch{pitch:+03d}": (yaw, pitch, None) for pitch in (-30, 0, 30) for yaw in range(-180, 180, 15)}
-    jobs = [(recipe, solids, joints, yaw, pitch, name, target, only) for name, (yaw, pitch, only) in views.items()]
+    jobs = [(recipe, solids, joints, yaw, pitch, name, target, only, placed.get(name)) for name, (yaw, pitch, only) in views.items()]
     with multiprocessing.Pool(min(len(jobs), os.cpu_count() or 1)) as pool:
         for written in pool.imap(write_page, jobs):
             print("wrote", written.relative_to(ROOT))
 
 
 def write_page(job):
-    recipe, solids, joints, yaw, pitch, name, target, only = job
+    recipe, solids, joints, yaw, pitch, name, target, only, placed = job
     path = target / f"{name}.svg"
-    view_page(recipe, solids, joints, yaw, pitch, name, only).write(path, encoding="utf-8", xml_declaration=True)
+    view_page(recipe, solids, joints, yaw, pitch, name, only, placed).write(path, encoding="utf-8", xml_declaration=True)
     return path
 
 

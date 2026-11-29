@@ -43,7 +43,9 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
     assert!(drawing.parts().len() >= 20);
     // Each part reads the partial views selected in the character recipe.
     // The hips, shirt, shoes and shoe shafts have three-quarter views level and
-    // on the rows (the shoes eighth views too), the legs level only.
+    // on the rows (the shoes eighth views too), the legs level only; the head
+    // two eighth views on each row, the eyes and brows the two front
+    // three-quarter and two eighth views on each row.
     let rows = [
         "head", "face", "ear_l", "ear_r", "mouth", "eye_l", "eye_r", "iris_l", "iris_r", "brow_l", "brow_r", "hair",
     ];
@@ -53,7 +55,15 @@ fn full_character_is_constructed_from_2d_pages_without_meshes_or_ribbons() {
         let expected = if p.name.starts_with("shoe_") {
             // and eighth views on every row, and a row of their own at 15
             8 + 5 * 8 + 6 * 8 + 16
-        } else if p.name.starts_with("hand_") || matches!(p.name.as_str(), "hair" | "face" | "head" | "ear_l" | "ear_r" | "hips" | "tee" | "ankle_l" | "ankle_r") {
+        } else if p.name == "head" {
+            8 + 5 * 8 + 6 * 2
+        } else if p.name.starts_with("hand_")
+            || p.name.starts_with("eye_")
+            || p.name.starts_with("iris_")
+            || p.name.starts_with("brow_")
+            || matches!(p.name.as_str(), "hair" | "face" | "ear_l" | "ear_r" | "hips" | "tee" | "ankle_l" | "ankle_r")
+        {
+            // the eyes: 4 + 5 * 4 main, 6 * 2 three-quarter and 6 * 2 eighth views
             8 + 5 * 8
         } else if rows.contains(&p.name.as_str()) {
             4 + 5 * 4
